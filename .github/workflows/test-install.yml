@@ -17,14 +17,11 @@ jobs:
   client:
     runs-on: windows-2025
     timeout-minutes: 15
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install the way the README does
         run: |
-          $env:Path += ";$env:ProgramFiles\GitHub CLI"
-          $code = gh api "repos/$env:GITHUB_REPOSITORY/contents/install.ps1?ref=$env:GITHUB_SHA" -H "Accept: application/vnd.github.raw" | Out-String
+          $code = Invoke-RestMethod "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/install.ps1"
           & ([scriptblock]::Create($code)) -Role Client -HostName test-pc -Unattended
       - name: Check Moonlight starts and keeps the settings
         run: |
@@ -36,7 +33,10 @@ jobs:
           Start-Sleep 15
           if ($p.HasExited) { throw "Moonlight exited with $($p.ExitCode)" }
           $p | Stop-Process -Force
-          Get-Content "$dir\Moonlight Game Streaming Project\Moonlight.ini"
+          # Only our settings: the file also holds a pairing key, which doesn't belong in a log
+          $kept = Select-String '^(enablemicrophone=true|windowmode=2|mouseacceleration=true)$' "$dir\Moonlight Game Streaming Project\Moonlight.ini"
+          $kept.Line
+          if (@($kept).Count -ne 3) { throw 'Settings were not kept' }
       - name: Run it again
         run: |
           $out = ./install.ps1 -Role Client -HostName test-pc -Unattended 6>&1 | Out-String
@@ -46,8 +46,6 @@ jobs:
   host:
     runs-on: windows-2025
     timeout-minutes: 20
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Accept the VB-Audio driver prompt in advance (a person clicks Install instead)
@@ -67,7 +65,7 @@ jobs:
       - name: Install the way the README does
         timeout-minutes: 10
         run: |
-          $code = gh api "repos/$env:GITHUB_REPOSITORY/contents/install.ps1?ref=$env:GITHUB_SHA" -H "Accept: application/vnd.github.raw" | Out-String
+          $code = Invoke-RestMethod "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/install.ps1"
           & ([scriptblock]::Create($code)) -Role Host -Unattended
       - name: Check the service, startup, firewall and web page
         run: |

@@ -2,6 +2,28 @@
 
 Use one Windows PC from another over the local network: keyboard, mouse, video and sound, plus your microphone going back.
 
+## Install
+
+On each PC, starting with the one you want to control, open **Terminal**, **PowerShell** or **Command Prompt**, paste this and press Enter:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/automagick-code/lan-remote/main/install.ps1 | iex"
+```
+
+It asks which PC you're on, checks what's already installed and adds only what's missing. Run it again any time to update or repair.
+
+Still done by hand: approving the Windows prompts, creating your Sunshine login, and typing the pairing PIN once.
+
+To skip the questions, run this in PowerShell:
+
+```powershell
+$setup = [scriptblock]::Create((irm https://raw.githubusercontent.com/automagick-code/lan-remote/main/install.ps1))
+& $setup -Role Host
+& $setup -Role Client -HostName OTHER-PC
+```
+
+## How it works
+
 It builds two programs from their official source code, with a small reviewed set of changes that adds the microphone:
 
 | Program | Runs on | Official project |
@@ -13,11 +35,12 @@ It builds two programs from their official source code, with a small reviewed se
 
 - `versions.env`: the exact official commits we build from.
 - `patches/`: everything we add on top. These came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
+- `install.ps1`: the installer.
 - `.github/workflows/`: builds both programs on GitHub's Windows machines. Builds that pass are collected on the Releases page.
 
 ## Updating
 
-1. Change the commit in `versions.env`.
+1. Change the commit in `versions.env` and in `SOURCE.md`.
 2. If a patch no longer applies, fix it and read the difference before building.
 3. Check Sunshine's security advisories often. Don't install the official versions over these builds, or the microphone feature goes away.
 
@@ -25,4 +48,4 @@ Never forward Sunshine's ports to the internet.
 
 ## Licenses
 
-Sunshine and Moonlight are GPL-3.0, and the patches are under the same terms as the code they change. SpeexDSP is BSD-3-Clause.
+Unofficial builds, not supported by the original projects. Sunshine and Moonlight are GPL-3.0 (see `LICENSE`), and everything else here is shared under the same license. [SOURCE.md](SOURCE.md) says where the full source is. The installer downloads VB-CABLE from VB-Audio's own site, under their terms; it isn't part of this repo.

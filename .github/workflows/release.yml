@@ -29,6 +29,9 @@ jobs:
       MOONLIGHT_RUN: ${{ inputs.moonlight_run }}
       TAG: ${{ inputs.tag }}
     steps:
+      - name: Checkout this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
       - name: Collect builds
         run: |
           gh run download "$SUNSHINE_RUN" -n Sunshine-mic -D sunshine
@@ -39,7 +42,18 @@ jobs:
           mv sunshine/Sunshine-* moonlight/Moonlight-* out/
           (cd out && sha256sum -- * | tee SHA256SUMS.txt)
 
-      - name: Create release
+      - name: Create or refresh the release
         run: |
-          gh release create "$TAG" out/* --title "$TAG" \
-            --notes "Install Sunshine-mic-installer.msi on the PC being controlled. Unzip Moonlight-mic-portable.zip on the PC you sit at. Built from Sunshine run $SUNSHINE_RUN and Moonlight run $MOONLIGHT_RUN."
+          cp LICENSE SOURCE.md out/
+          cat > notes.md <<EOF
+          Install with the one-line command in the [README](https://github.com/$GH_REPO#install).
+
+          Unofficial builds of Sunshine and Moonlight with microphone support, under GPL-3.0. SOURCE.md says where the source code is.
+          Built from [Sunshine run $SUNSHINE_RUN](https://github.com/$GH_REPO/actions/runs/$SUNSHINE_RUN) and [Moonlight run $MOONLIGHT_RUN](https://github.com/$GH_REPO/actions/runs/$MOONLIGHT_RUN).
+          EOF
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+            gh release edit "$TAG" --title "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" out/* --title "$TAG" --notes-file notes.md
+          fi

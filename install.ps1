@@ -24,7 +24,7 @@ function Invoke-LanRemoteSetup {
     $Repo      = 'automagick-code/lan-remote'
     $StateDir  = Join-Path $env:LOCALAPPDATA 'lan-remote'
     $CableUrl  = 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip'
-    $CableHash = '@CABLE_SHA256@'
+    $CableHash = 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90'
 
     function Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
     function Good($text) { Write-Host "    [ok] $text" -ForegroundColor Green }
@@ -55,8 +55,9 @@ function Invoke-LanRemoteSetup {
     function Get-ReleaseFile([string] $Name) {
         $dir = Join-Path $StateDir "downloads\$Release"
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        & gh release download $Release --repo $Repo --pattern $Name --pattern 'SHA256SUMS.txt' --dir $dir --clobber
-        if ($LASTEXITCODE -ne 0) { throw "Couldn't download $Name from $Repo release $Release." }
+        foreach ($n in $Name, 'SHA256SUMS.txt') {
+            Invoke-WebRequest "https://github.com/$Repo/releases/download/$Release/$n" -OutFile (Join-Path $dir $n) -UseBasicParsing
+        }
 
         $file = Join-Path $dir $Name
         $line = Get-Content (Join-Path $dir 'SHA256SUMS.txt') | Where-Object { $_ -match ('[ *]' + [regex]::Escape($Name) + '$') }
@@ -205,10 +206,12 @@ function Invoke-LanRemoteSetup {
     Step 'This PC'
     if ([Environment]::OSVersion.Version.Major -lt 10 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This needs 64-bit Windows 10 or 11 on an Intel or AMD PC, in the normal 64-bit PowerShell.' }
     if ([Environment]::OSVersion.Version.Build -lt 22000) { Note 'This is Windows 10. Sunshine only promises support for Windows 11, so it may not work fully.' }
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI is missing. Use the full command from the README, which installs it.' }
     if (-not $Release) {
-        $Release = & gh release view --repo $Repo --json tagName --jq .tagName
-        if ($LASTEXITCODE -ne 0 -or -not $Release) { throw "Couldn't open $Repo. Run 'gh auth login' and sign in with the GitHub account that owns it." }
+        # The "latest" address redirects to the newest release, whose name is the last part
+        $page = (Invoke-WebRequest "https://github.com/$Repo/releases/latest" -UseBasicParsing).BaseResponse
+        $url = if ($page.ResponseUri) { $page.ResponseUri } else { $page.RequestMessage.RequestUri }   # PowerShell 5.1, then 7
+        $Release = $url.Segments[-1].Trim('/')
+        if ($url.AbsolutePath -notmatch '/releases/tag/') { throw "Couldn't find a release at https://github.com/$Repo/releases" }
     }
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
     Good "Ready to install $Release"
