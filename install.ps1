@@ -137,7 +137,10 @@ function Invoke-LanRemoteSetup {
             Note 'If this PC goes quiet, the new cable became your sound output. Click the speaker icon'
             Note 'and pick your usual output again. A restart finishes the cable setup.'
         }
-        if ($up -and -not $Unattended) { Start-Process $exe -ArgumentList '--shortcut' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden }
+        if ($up -and -not $Unattended) {
+            $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+            if (Test-Path $edge) { Start-Process $edge '--app=https://localhost:47990' } else { Start-Process 'https://localhost:47990' }
+        }
     }
 
     function New-Shortcut([string] $Path, [string] $Target, [string] $Arguments) {

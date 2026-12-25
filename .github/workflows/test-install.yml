@@ -95,11 +95,26 @@ jobs:
         run: |
           $dir = "$env:ProgramFiles\Sunshine"
           Select-String 'tray|shell' "$dir\config\sunshine.log" | ForEach-Object Line
-          Start-Process "$dir\sunshine.exe" -ArgumentList '--shortcut' -WorkingDirectory $dir -WindowStyle Hidden
-          Start-Sleep 10
-          $window = Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -match '--app=https://localhost:47990'
-          $window | Select-Object -First 1 -ExpandProperty CommandLine
-          if (-not $window) { throw 'The settings window did not open' }
+          $lnk = Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu", "$env:APPDATA\Microsoft\Windows\Start Menu" -Recurse -Filter 'Sunshine*.lnk' | Select-Object -First 1
+          "Start menu: $($lnk.FullName)"
+          $action = New-ScheduledTaskAction -Execute "$dir\sunshine.exe" -Argument '--shortcut' -WorkingDirectory $dir
+          $null = Register-ScheduledTask 'open-settings' -Action $action -User 'SYSTEM'
+          # This machine runs its steps in a job that Sunshine isn't allowed to leave, so start both from outside it
+          $ways = [ordered]@{
+            'as the service, like the tray icon' = { Start-ScheduledTask 'open-settings' }
+            'from the Start menu'                = { explorer.exe $lnk.FullName }
+          }
+          foreach ($way in $ways.Keys) {
+            Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+            & $ways[$way]
+            Start-Sleep 12
+            $window = Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -match '--app=https://localhost:47990' | Select-Object -First 1
+            if (-not $window) { throw "The settings window did not open $way" }
+            $owner = (Invoke-CimMethod $window -MethodName GetOwner).User
+            "Opened ${way}: runs as $owner"
+            if ($owner -ne $env:USERNAME) { throw 'The window runs as the wrong user' }
+          }
+          $global:LASTEXITCODE = 0
           if (-not (Select-String 'System tray created' "$dir\config\sunshine.log")) { throw 'No tray icon' }
       - name: Run it again
         run: |
