@@ -106,7 +106,28 @@ function Invoke-LanRemoteSetup {
         return $false
     }
 
+    function Get-PublicNetwork {
+        $lan = @(Get-LanAddress).InterfaceIndex
+        Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceIndex -in $lan -and $_.NetworkCategory -eq 'Public' }
+    }
+
+    function Repair-PublicNetwork {
+        # Public makes Windows hide this PC from others. Only the person can say whether the network is theirs.
+        foreach ($net in @(Get-PublicNetwork)) {
+            Note "Windows treats the network '$($net.Name)' as Public, which can stop the other PC from connecting."
+            $answer = if ($Unattended) { 'n' } else { Read-Host '    Is this your own home network, where you trust every device? Type y to set it to Private (y/N)' }
+            if ($answer -match '^\s*y') {
+                $null = Invoke-Elevated 'powershell.exe' "-NoProfile -Command `"Set-NetConnectionProfile -InterfaceIndex $($net.InterfaceIndex) -NetworkCategory Private`"" $StateDir
+                if (@(Get-PublicNetwork).InterfaceIndex -notcontains $net.InterfaceIndex) { Good 'Set to Private'; continue }
+                Note "That didn't work."
+            }
+            Info 'Left as Public. If the other PC cannot connect, and only on your own network, set it to Private in'
+            Info 'Windows Settings > Network & internet > the properties of this connection.'
+        }
+    }
+
     function Repair-SunshineFirewall([string] $Exe) {
+        Repair-PublicNetwork
         if (Test-SunshineFirewall $Exe) { Good 'Windows Firewall lets the other PC in' }
         else {
             Info 'Windows Firewall is blocking Sunshine, so fixing its rules'
@@ -219,7 +240,7 @@ function Invoke-LanRemoteSetup {
         $near = @(if ($ips) { Get-NetNeighbor -IPAddress $ips -ErrorAction SilentlyContinue | Where-Object { $_.State -in 'Reachable', 'Stale', 'Delay', 'Probe' } })
         if ($near) {
             Note "$Name is on your network, but it isn't letting this PC reach Sunshine."
-            Info 'Run this installer again on that PC. It repairs Windows Firewall and tells you about anything else in the way.'
+            Info 'Run this installer again on that PC. It checks for a network set to Public, repairs Windows Firewall and names anything else in the way.'
             Info 'If that PC has already passed that check, the cause is a VPN or security app on this PC.'
         }
         elseif ($ips -and -not @($ips | Where-Object { Test-SameNetwork $_ })) {

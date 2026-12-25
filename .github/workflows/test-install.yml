@@ -162,6 +162,21 @@ jobs:
           Start-Process $lnk
           Start-Sleep 25
           Get-Content "$env:ProgramFiles\Sunshine\config\sunshine.log" -Tail 60
+      - name: Notice a Public network, and change it only after a yes
+        run: |
+          function Category { (Get-NetConnectionProfile | Select-Object -First 1).NetworkCategory }
+          Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Public
+          $global:reply = 'n'; $global:asked = 0
+          function global:Read-Host { $global:asked++; $global:reply }   # Answers the installer's questions
+          foreach ($case in @('unattended', 'Public'), @('n', 'Public'), @('', 'Public'), @('y', 'Private')) {
+            $global:reply = $case[0]
+            $extra = @{ Unattended = ($case[0] -eq 'unattended') }
+            $out = ./install.ps1 -Role Host @extra 6>&1 | Out-String
+            "answer '$($case[0])': network is $(Category), questions asked: $global:asked"
+            if ($out -notmatch 'as Public' -or "$(Category)" -ne $case[1]) { $out; throw 'Wrong result for this answer' }
+          }
+          if ($global:asked -ne 3) { throw 'Asked the wrong number of times' }
+          Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Repair a firewall that blocks Sunshine
         run: |
           netsh advfirewall firewall add rule name=blocked dir=in action=block program="$env:ProgramFiles\Sunshine\sunshine.exe" protocol=tcp
