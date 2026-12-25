@@ -22,6 +22,20 @@ $setup = [scriptblock]::Create((irm https://raw.githubusercontent.com/automagick
 & $setup -Role Client -HostName OTHER-PC
 ```
 
+## Run it without a monitor
+
+On the PC you control, with its monitor still connected, paste this:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/automagick-code/lan-remote/main/headless.ps1 | iex"
+```
+
+It adds a virtual 1920 x 1080 screen. Windows switches to it when no monitor is connected, and back when one is. While a monitor is connected, the virtual screen stays off.
+
+To undo it, connect a monitor, run the same command and type `remove`. Run it again if you change monitors and the virtual screen shows up beside the new one.
+
+The screen comes from [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 26.12.2 (MIT license, signed by SignPath Foundation), downloaded from its own releases page and checked against a fixed checksum. It runs outside the Windows kernel and links no networking libraries. Any program on that PC can change the virtual screen's settings.
+
 ## Sunshine's settings
 
 Open them from the Sunshine icon near the clock, or from the Start menu. They have no login and only open on the PC Sunshine runs on: nothing on your network can reach them. Any program running on that PC can change them, so treat it like any other app you're signed in to.
@@ -42,6 +56,7 @@ It builds two programs from their official source code, with a small set of chan
 - `versions.env`: the exact official commits we build from.
 - `patches/`: everything we add on top. `sunshine-local-ui.patch` is our own and limits Sunshine's settings to the PC it runs on. The microphone patches came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
 - `install.ps1`: the installer.
+- `headless.ps1`: adds or removes the virtual screen.
 - `.github/workflows/`: builds both programs on GitHub's Windows machines. Builds that pass are collected on the Releases page.
 
 ## Updating
