@@ -1,0 +1,84 @@
+name: Test installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [install.ps1, .github/workflows/test-install.yml]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: powershell   # Windows PowerShell 5.1, which every Windows PC has
+
+jobs:
+  client:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install the way the README does
+        run: |
+          $env:Path += ";$env:ProgramFiles\GitHub CLI"
+          $code = gh api "repos/$env:GITHUB_REPOSITORY/contents/install.ps1?ref=$env:GITHUB_SHA" -H "Accept: application/vnd.github.raw" | Out-String
+          & ([scriptblock]::Create($code)) -Role Client -HostName test-pc -Unattended
+      - name: Check Moonlight starts and keeps the settings
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Moonlight-mic"
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Control test-pc.lnk")
+          "$($s.TargetPath) | $($s.Arguments) | $($s.WorkingDirectory)"
+          if ($s.TargetPath -ne "$dir\Moonlight.exe" -or $s.Arguments -ne 'stream test-pc Desktop') { throw 'Wrong shortcut' }
+          $p = Start-Process "$dir\Moonlight.exe" -WorkingDirectory $dir -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "Moonlight exited with $($p.ExitCode)" }
+          $p | Stop-Process -Force
+          Get-Content "$dir\Moonlight Game Streaming Project\Moonlight.ini"
+      - name: Run it again
+        run: |
+          $out = ./install.ps1 -Role Client -HostName test-pc -Unattended 6>&1 | Out-String
+          $out
+          if ($out -notmatch 'Already here: build' -or $out -notmatch 'Kept your existing settings') { throw 'Second run was not a no-op' }
+
+  host:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Accept the VB-Audio driver prompt in advance (a person clicks Install instead)
+        run: |
+          $url = [regex]::Match((Get-Content install.ps1 -Raw), "https://download\.vb-audio\.com/\S+?\.zip").Value
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest $url -OutFile cable.zip -UseBasicParsing
+          "SHA256 $((Get-FileHash cable.zip).Hash)"
+          Expand-Archive cable.zip cable
+          Get-ChildItem cable
+          $sig = Get-AuthenticodeSignature cable\VBCABLE_Setup_x64.exe
+          "$($sig.Status) $($sig.SignerCertificate.Subject)"
+          $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+          $store.Open('ReadWrite')
+          Get-ChildItem cable\*.cat | ForEach-Object { $c = (Get-AuthenticodeSignature $_.FullName).SignerCertificate; if ($c) { "$($_.Name): $($c.Subject)"; $store.Add($c) } }
+          $store.Close()
+      - name: Install the way the README does
+        timeout-minutes: 10
+        run: |
+          $code = gh api "repos/$env:GITHUB_REPOSITORY/contents/install.ps1?ref=$env:GITHUB_SHA" -H "Accept: application/vnd.github.raw" | Out-String
+          & ([scriptblock]::Create($code)) -Role Host -Unattended
+      - name: Check the service, startup, firewall and web page
+        run: |
+          $svc = Get-Service SunshineService
+          "$($svc.Status) $($svc.StartType)"
+          if ($svc.Status -ne 'Running' -or $svc.StartType -ne 'Automatic') { throw 'Service is not set up' }
+          netsh advfirewall firewall show rule name=Sunshine | Select-String 'Rule Name|Protocol|Action'
+          curl.exe -sk -o NUL -w "web page: %{http_code}`n" https://localhost:47990/
+          Get-CimInstance Win32_SoundDevice | Select-Object Name, Status
+      - name: Run it again
+        run: |
+          $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String
+          $out
+          if (([regex]::Matches($out, 'Already here')).Count -ne 2) { throw 'Second run was not a no-op' }
