@@ -121,22 +121,23 @@ function Invoke-LanRemoteSetup {
             $tcp = New-Object Net.Sockets.TcpClient
             try { $tcp.Connect('127.0.0.1', 47990); $up = $true } catch { Start-Sleep -Seconds 2 } finally { $tcp.Close() }
         }
-        if ($up) { Good 'Running' } else { Note 'Sunshine is not answering yet. Restart this PC and open https://localhost:47990' }
+        if ($up) { Good 'Running' } else { Note 'Sunshine is not answering yet. Restart this PC, then open Sunshine from the Start menu.' }
 
         $ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' } | ForEach-Object { $_.IPAddress }
 
         Step 'What is left for you on this PC'
-        Info '1. On the page that opens (https://localhost:47990), click past the certificate'
-        Info '   warning and create a username and password. Do this now, before anyone else can.'
+        Info '1. Sunshine''s settings open in their own window. The first time, Edge warns about the'
+        Info '   certificate: click Advanced, then Continue. There is no login, and other PCs cannot'
+        Info '   open the settings. Later, open them from the Sunshine icon near the clock.'
         Info '2. Run this same command on the other PC. When it asks for this PC, enter:'
         Write-Host "         $env:COMPUTERNAME" -ForegroundColor White -NoNewline
         Write-Host "   (or $($ips -join ' or '))"
-        Info '3. Type the PIN it shows you into the PIN page here.'
+        Info '3. Type the PIN it shows you into the PIN page of that window.'
         if ($cableAdded) {
             Note 'If this PC goes quiet, the new cable became your sound output. Click the speaker icon'
             Note 'and pick your usual output again. A restart finishes the cable setup.'
         }
-        if ($up -and -not $Unattended) { Start-Process 'https://localhost:47990' }
+        if ($up -and -not $Unattended) { Start-Process $exe -ArgumentList '--shortcut' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden }
     }
 
     function New-Shortcut([string] $Path, [string] $Target, [string] $Arguments) {
@@ -193,7 +194,7 @@ function Invoke-LanRemoteSetup {
 
         Step 'Pairing (only needed once)'
         $pin = '{0:D4}' -f (Get-Random -Minimum 0 -Maximum 10000)
-        Info "On $HostName, open https://localhost:47990, go to the PIN page and enter:"
+        Info "On $HostName, open Sunshine from the icon near the clock, go to the PIN page and enter:"
         Write-Host "`n         $pin`n" -ForegroundColor White
         Start-Process -FilePath $exe -ArgumentList "pair $HostName --pin $pin" -WorkingDirectory $dir
         Info "Then double-click 'Control $HostName' on your desktop."

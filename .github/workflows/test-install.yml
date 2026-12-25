@@ -73,8 +73,34 @@ jobs:
           "$($svc.Status) $($svc.StartType)"
           if ($svc.Status -ne 'Running' -or $svc.StartType -ne 'Automatic') { throw 'Service is not set up' }
           netsh advfirewall firewall show rule name=Sunshine | Select-String 'Rule Name|Protocol|Action'
-          curl.exe -sk -o NUL -w "web page: %{http_code}`n" https://localhost:47990/
           Get-CimInstance Win32_SoundDevice | Select-Object Name, Status
+      - name: Check the settings need no login and only answer this PC
+        run: |
+          function Status { curl.exe -sk -m 10 -o NUL -w '%{http_code}' @args }
+          $ip = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+          $got = [ordered]@{
+            'this PC'          = Status https://localhost:47990/api/config
+            'network address'  = Status "https://${ip}:47990/"
+            'foreign name'     = Status -H 'Host: rebind.example.com' https://localhost:47990/
+            'another website'  = Status -H 'Sec-Fetch-Site: cross-site' https://localhost:47990/api/config
+            'streaming port'   = Status "http://${ip}:47989/serverinfo"
+          }
+          $got
+          if (($got.Values -join ' ') -ne '200 000 403 403 200') { throw 'Unexpected answers' }
+          $listen = @(Get-NetTCPConnection -LocalPort 47990 -State Listen).LocalAddress
+          "listening on: $listen"
+          if ("$listen" -ne '127.0.0.1') { throw 'Settings are open on the network' }
+          $global:LASTEXITCODE = 0
+      - name: Check the tray icon and the settings window
+        run: |
+          $dir = "$env:ProgramFiles\Sunshine"
+          Select-String 'tray|shell' "$dir\config\sunshine.log" | ForEach-Object Line
+          Start-Process "$dir\sunshine.exe" -ArgumentList '--shortcut' -WorkingDirectory $dir -WindowStyle Hidden
+          Start-Sleep 10
+          $window = Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -match '--app=https://localhost:47990'
+          $window | Select-Object -First 1 -ExpandProperty CommandLine
+          if (-not $window) { throw 'The settings window did not open' }
+          if (-not (Select-String 'System tray created' "$dir\config\sunshine.log")) { throw 'No tray icon' }
       - name: Run it again
         run: |
           $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String

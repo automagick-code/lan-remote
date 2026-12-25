@@ -12,7 +12,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 It asks which PC you're on, checks what's already installed and adds only what's missing. Run it again any time to update or repair.
 
-Still done by hand: approving the Windows prompts, creating your Sunshine login, and typing the pairing PIN once.
+Still done by hand: approving the Windows prompts, clicking past one certificate warning, and typing the pairing PIN once.
 
 To skip the questions, run this in PowerShell:
 
@@ -22,9 +22,15 @@ $setup = [scriptblock]::Create((irm https://raw.githubusercontent.com/automagick
 & $setup -Role Client -HostName OTHER-PC
 ```
 
+## Sunshine's settings
+
+Open them from the Sunshine icon near the clock, or from the Start menu. They have no login and only open on the PC Sunshine runs on: nothing on your network can reach them. Any program running on that PC can change them, so treat it like any other app you're signed in to.
+
+Other PCs still have to pair with a PIN before they can connect.
+
 ## How it works
 
-It builds two programs from their official source code, with a small reviewed set of changes that adds the microphone:
+It builds two programs from their official source code, with a small set of changes that adds the microphone and removes the login from Sunshine's settings:
 
 | Program | Runs on | Official project |
 |---|---|---|
@@ -34,7 +40,7 @@ It builds two programs from their official source code, with a small reviewed se
 ## What's here
 
 - `versions.env`: the exact official commits we build from.
-- `patches/`: everything we add on top. These came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
+- `patches/`: everything we add on top. `sunshine-local-ui.patch` is our own and limits Sunshine's settings to the PC it runs on. The microphone patches came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
 - `install.ps1`: the installer.
 - `.github/workflows/`: builds both programs on GitHub's Windows machines. Builds that pass are collected on the Releases page.
 
@@ -42,7 +48,7 @@ It builds two programs from their official source code, with a small reviewed se
 
 1. Change the commit in `versions.env` and in `SOURCE.md`.
 2. If a patch no longer applies, fix it and read the difference before building.
-3. Check Sunshine's security advisories often. Don't install the official versions over these builds, or the microphone feature goes away.
+3. Check Sunshine's security advisories often. Don't install the official versions over these builds, or these changes go away.
 
 Never forward Sunshine's ports to the internet.
 
