@@ -119,10 +119,21 @@ function Invoke-LanRemoteSetup {
         }
         $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue)
         if ($other) { Note "$($other[0].displayName) has its own firewall. If the other PC can't connect, allow Sunshine there too." }
+        Show-Vpn
+    }
+
+    function Get-Vpn {
+        Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and "$($_.Name) $($_.InterfaceDescription)" -match 'VPN|WireGuard|Wintun|TAP-Windows' }
+    }
+
+    function Show-Vpn {
+        $vpn = @(Get-Vpn)
+        if ($vpn) { Note "A VPN is on ($($vpn.Name -join ', ')). Many VPNs block other PCs on your network. Turn it off, or allow LAN connections in its settings." }
     }
 
     function Get-LanAddress {
-        Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' }
+        $vpn = @(Get-Vpn).ifIndex
+        Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -notin $vpn -and $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' }
     }
 
     function Test-Port([string[]] $Addresses, [int] $Port, [int] $WaitMs) {
@@ -159,59 +170,79 @@ function Invoke-LanRemoteSetup {
         if ($all) { Test-Port $all 47989 2500 | ForEach-Object { Get-SunshinePc $_ 47989 } }
     }
 
-    function Resolve-SunshinePc([string] $Name) {
-        # Returns the PC, or explains what is wrong and returns nothing
+    function Get-Target([string] $Name) {
         $target, $port = $Name -split ':'
-        if (-not $port) { $port = 47989 }
-        $isAddress = $target -match '^\d+\.\d+\.\d+\.\d+$'
-        $ips = @(if ($isAddress) { $target } else {
+        $ips = @(if ($target -match '^\d+\.\d+\.\d+\.\d+$') { $target } else {
             foreach ($n in $target, "$target.local") {
                 try { [Net.Dns]::GetHostAddresses($n) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.ToString() } } catch { }
             }
         }) | Select-Object -Unique
-        foreach ($ip in @(if ($ips) { Test-Port $ips $port 4000 })) {
-            $pc = Get-SunshinePc $ip $port
-            if ($pc) { return $pc }
-        }
-
-        if (-not $isAddress) {
-            Info "$target didn't answer by name, so looking for it on your network"
-            $pc = Find-SunshinePc | Where-Object { $_.Name -eq $target } | Select-Object -First 1
-            if ($pc) { return $pc }
-        }
-
-        if ($ips) { Note "Found $target at $($ips -join ', '), but Sunshine isn't answering there." }
-        else { Note "No PC called $target answers on this network." }
-        Show-ConnectionHelp
+        return [pscustomobject]@{ Name = $target; Port = $(if ($port) { [int]$port } else { 47989 }); Addresses = @($ips) }
     }
 
-    function Show-ConnectionHelp {
-        Info 'Check that:'
-        Info '  - the other PC is on and awake, with the Sunshine icon near its clock'
-        Info '  - both PCs are on the same network (not a guest Wi-Fi), with any VPN turned off on both'
-        Info '  - this installer was run on the other PC too. Run it again there: it checks the firewall'
-        Info "This PC's own address is $(@(Get-LanAddress).IPAddress -join ' or '). The other PC's should start the same way."
+    function Resolve-SunshinePc([string] $Name) {
+        # Every PC that fits: by name or address first, then by searching the network
+        if ($Name) {
+            $target = Get-Target $Name
+            if ($target.Addresses) {
+                foreach ($ip in @(Test-Port $target.Addresses $target.Port 4000)) {
+                    $pc = Get-SunshinePc $ip $target.Port
+                    if ($pc) { return $pc }
+                }
+            }
+            Find-SunshinePc | Where-Object { $_.Name -eq $target.Name } | Select-Object -First 1
+        }
+        else { Find-SunshinePc }
+    }
+
+    function Show-WhyNot([string] $Name) {
+        $target = if ($Name) { Get-Target $Name }
+        $ips = @(if ($target) { $target.Addresses })
+        # Windows remembers the network card of every PC it has just reached, even if that PC refused to talk
+        $near = @(if ($ips) { Get-NetNeighbor -IPAddress $ips -ErrorAction SilentlyContinue | Where-Object { $_.State -in 'Reachable', 'Stale', 'Delay', 'Probe' } })
+        if ($near) {
+            Note "$Name is on your network, but it isn't letting this PC reach Sunshine."
+            Info 'Run this installer again on that PC. It repairs Windows Firewall and tells you about anything else in the way.'
+        }
+        else {
+            if ($ips) { Note "Nothing answers at $($ips -join ' or ')." }
+            elseif ($Name) { Note "No PC called $Name answers on this network." }
+            else { Note 'No PC with Sunshine answers on this network.' }
+            Info 'Check that:'
+            Info '  - the other PC is on and awake, with the Sunshine icon near its clock'
+            Info '  - both PCs are on the same network, and it is not a guest Wi-Fi'
+            Info '  - this installer was run on the other PC too. It repairs the firewall there'
+            Info "This PC's own address is $(@(Get-LanAddress).IPAddress -join ' or '). The other PC's should start the same way."
+        }
+        Show-Vpn
+    }
+
+    function Test-Key {
+        try { $pressed = [Console]::KeyAvailable; while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) }; return $pressed } catch { return $false }
     }
 
     function Select-SunshinePc([string] $Name) {
         while ($true) {
-            if ($Name) {
-                if ($Name -notmatch '^[A-Za-z0-9._-]+(:\d+)?$') { Note "'$Name' doesn't look like a PC name or IP address." }
-                else {
-                    $pc = Resolve-SunshinePc $Name
-                    if ($pc) { return $pc }
-                }
-            }
+            if ($Name -and $Name -notmatch '^[A-Za-z0-9._-]+(:\d+)?$') { Note "'$Name' doesn't look like a PC name or IP address." }
             else {
-                Info 'Looking for the PC you want to control'
-                $found = @(Find-SunshinePc)
+                Info "Looking for $(if ($Name) { $Name } else { 'the PC you want to control' })"
+                $found = @(Resolve-SunshinePc $Name)
+                if ($found.Count -eq 0) {
+                    Show-WhyNot $Name
+                    if ($Unattended) { return }
+                    Info 'Still trying. As soon as the other PC answers, this carries on by itself.'
+                    Info 'Press any key to type its name or address instead.'
+                    while ($found.Count -eq 0 -and -not (Test-Key)) {
+                        Start-Sleep -Seconds 2
+                        $found = @(Resolve-SunshinePc $Name)
+                    }
+                }
                 if ($found.Count -eq 1) { return $found[0] }
                 if ($found) { Info "Found several: $(($found | ForEach-Object { "$($_.Name) ($($_.Address))" }) -join ', ')" }
-                else { Note 'No PC with Sunshine answers on this network.'; Show-ConnectionHelp }
             }
             if ($Unattended) { return }
             Write-Host ''
-            $Name = (Read-Host "    Type the other PC's name or IP address, press Enter to look again, or type skip").Trim()
+            $Name = (Read-Host "    Type the other PC's name or IP address, press Enter to search, or type skip").Trim()
             if ($Name -eq 'skip') { return }
         }
     }

@@ -127,7 +127,7 @@ jobs:
 
           # Plays the person who types the PIN into Sunshine's page
           $person = Start-Job {
-            for ($i = 0; $i -lt 60; $i++) {
+            for ($i = 0; $i -lt 90; $i++) {
               Start-Sleep 1
               $cmd = (Get-CimInstance Win32_Process -Filter "Name='Moonlight.exe'").CommandLine
               $waiting = (curl.exe -sk https://localhost:47990/api/pin | Out-String)
@@ -139,9 +139,13 @@ jobs:
             }
             "nothing was waiting: $waiting / $cmd"
           }
+          # The other PC isn't answering at first, and starts answering while the installer waits
+          Stop-Service SunshineService -Force
+          $late = Start-Job { Start-Sleep 20; Start-Service SunshineService }
           $out = ./install.ps1 -Role Client -HostName $env:COMPUTERNAME 6>&1 | Out-String
           $out
-          Receive-Job $person -Wait
+          Receive-Job $person, $late -Wait
+          if ($out -notmatch 'Still trying') { throw 'It did not have to wait, so this test proved nothing' }
           if ($out -notmatch 'Paired with') { throw 'Pairing failed' }
           Get-Process Moonlight -ErrorAction SilentlyContinue | Stop-Process -Force
           $out = ./install.ps1 -Role Client -HostName $env:COMPUTERNAME 6>&1 | Out-String
