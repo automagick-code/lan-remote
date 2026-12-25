@@ -44,8 +44,9 @@ jobs:
       - name: Apply reviewed microphone changes
         shell: bash
         run: |
-          ./apply-patch.sh src/moonlight-common-c/moonlight-common-c patches/moonlight-common-c-mic.patch
+          # Main code first: a patched submodule would make the main tree look modified
           ./apply-patch.sh src patches/moonlight-mic.patch
+          ./apply-patch.sh src/moonlight-common-c/moonlight-common-c patches/moonlight-common-c-mic.patch
 
       # The steps below follow Moonlight's own .github/workflows/build-win-mac.yml
       - name: Download Moonlight's prebuilt libraries
