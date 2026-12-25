@@ -1,0 +1,46 @@
+name: Test headless mode
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, headless]
+    paths: [headless.ps1, .github/workflows/test-headless.yml]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  headless:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Before
+        run: |
+          Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200
+      - name: Install
+        run: ./headless.ps1 -Unattended
+      - name: Pull the monitor, plug it back in
+        run: |
+          function Screens { ([LanRemote.Screens]::Active() | ForEach-Object Name) -join ', ' }
+          ./headless.ps1 -Unattended
+          Get-PnpDevice -Class Display, Monitor | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200
+          "with monitor: $(Screens)"
+          $real = Get-PnpDevice -Class Display -Status OK | Where-Object { $_.HardwareID -notcontains 'Root\MttVDD' }
+          $real.InstanceId | ForEach-Object { pnputil /disable-device $_ }
+          Start-Sleep 5
+          "without: $(Screens)"
+          Add-Type -AssemblyName System.Windows.Forms
+          [Windows.Forms.Screen]::AllScreens | Format-List DeviceName, Bounds, Primary
+          $real.InstanceId | ForEach-Object { pnputil /enable-device $_ }
+          Start-Sleep 5
+          "back: $(Screens)"
+      - name: Remove
+        run: |
+          ./headless.ps1 -Action Remove -Unattended
+          Get-PnpDevice -Class Display, Monitor | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200
+          "publisher left behind: " + @(Get-ChildItem Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -match SignPath).Count
