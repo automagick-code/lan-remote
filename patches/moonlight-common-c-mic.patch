@@ -1,0 +1,260 @@
+diff --git a/src/AudioStream.c b/src/AudioStream.c
+index 4310716d2a551a18268560897f52a3619dfee6aa..1e6549013e4be6d455ab787143eccb63c3bd337a 100644
+--- a/src/AudioStream.c
++++ b/src/AudioStream.c
+@@ -18,6 +18,15 @@ static bool pingThreadStarted;
+ static atomic_bool receivedDataFromPeer; // Read by stopAudioStream()
+ static uint64_t firstReceiveTime;
+ 
++// Microphone passthrough state. micActive gates LiSendMicrophoneOpusData() and
++// micSendsInFlight lets stopAudioStream() wait for an in-progress send to finish
++// before the socket and crypto context are torn down.
++static atomic_bool micActive;
++static atomic_int micSendsInFlight;
++static PPLT_CRYPTO_CONTEXT micEncryptionCtx;
++static uint32_t micSequenceNumber;
++static LC_SOCKADDR micAddr;
++
+ #ifdef LC_DEBUG
+ #define INVALID_OPUS_HEADER 0x00
+ static uint8_t opusHeaderByte;
+@@ -73,6 +82,9 @@ int initializeAudioStream(void) {
+     pingThreadStarted = false;
+     firstReceiveTime = 0;
+     audioDecryptionCtx = PltCreateCryptoContext(0);
++    micEncryptionCtx = PltCreateCryptoContext(0);
++    micSequenceNumber = 0;
++    atomic_store(&micActive, false);
+ #ifdef LC_DEBUG
+     opusHeaderByte = INVALID_OPUS_HEADER;
+ #endif
+@@ -135,6 +147,8 @@ void destroyAudioStream(void) {
+     }
+ 
+     PltDestroyCryptoContext(audioDecryptionCtx);
++    PltDestroyCryptoContext(micEncryptionCtx);
++    micEncryptionCtx = NULL;
+     freePacketList(LbqDestroyLinkedBlockingQueue(&packetQueue));
+     RtpaCleanupQueue(&rtpAudioQueue);
+ }
+@@ -409,7 +423,18 @@ static void AudioDecoderThreadProc(void* context) {
+     }
+ }
+ 
++static void stopMicrophoneStream(void) {
++    atomic_store(&micActive, false);
++
++    // Wait for any concurrent LiSendMicrophoneOpusData() call to finish
++    while (atomic_load(&micSendsInFlight) != 0) {
++        PltSleepMs(1);
++    }
++}
++
+ void stopAudioStream(void) {
++    stopMicrophoneStream();
++
+     if (!atomic_load_explicit(&receivedDataFromPeer, memory_order_relaxed)) {
+         Limelog("No audio traffic was ever received from the host!\n");
+     }
+@@ -474,9 +499,72 @@ int startAudioStream(void* audioContext, int arFlags) {
+         }
+     }
+ 
++    if (MicrophoneStreamNegotiated && micEncryptionCtx != NULL) {
++        // Microphone data is sent to the same host port as our audio pings
++        memcpy(&micAddr, &RemoteAddr, sizeof(micAddr));
++        SET_PORT(&micAddr, AudioPortNumber);
++        atomic_store(&micActive, true);
++    }
++
+     return 0;
+ }
+ 
++bool LiIsMicrophoneStreamActive(void) {
++    return atomic_load(&micActive);
++}
++
++int LiSendMicrophoneOpusData(const unsigned char* opusData, int opusLength) {
++    unsigned char packet[sizeof(SS_MIC_PACKET_HEADER) + SS_MIC_MAX_OPUS_PAYLOAD];
++    PSS_MIC_PACKET_HEADER header = (PSS_MIC_PACKET_HEADER)packet;
++    unsigned char iv[12] = { 0 };
++    int encryptedLength = opusLength;
++    int ret;
++
++    if (opusData == NULL || opusLength <= 0 || opusLength > SS_MIC_MAX_OPUS_PAYLOAD) {
++        return -2;
++    }
++
++    atomic_fetch_add(&micSendsInFlight, 1);
++    if (!atomic_load(&micActive)) {
++        atomic_fetch_sub(&micSendsInFlight, 1);
++        return -1;
++    }
++
++    uint32_t seq = micSequenceNumber++;
++
++    header->magic = BE32(SS_MIC_PACKET_MAGIC);
++    header->version = SS_MIC_PACKET_VERSION;
++    header->flags = 0;
++    header->reserved = 0;
++    memcpy(header->sessionId, AudioPingPayload.payload, sizeof(header->sessionId));
++    header->sequenceNumber = BE32(seq);
++
++    // See SS_MIC_PACKET_HEADER for the IV construction
++    memcpy(iv, &header->sequenceNumber, sizeof(header->sequenceNumber));
++    iv[10] = 'C';
++    iv[11] = 'M';
++
++    if (!PltEncryptMessage(micEncryptionCtx, ALGORITHM_AES_GCM, 0,
++                           (unsigned char*)StreamConfig.remoteInputAesKey, sizeof(StreamConfig.remoteInputAesKey),
++                           iv, sizeof(iv),
++                           header->tag, sizeof(header->tag),
++                           (unsigned char*)opusData, opusLength,
++                           packet + sizeof(*header), &encryptedLength)) {
++        Limelog("Failed to encrypt microphone packet\n");
++        atomic_fetch_sub(&micSendsInFlight, 1);
++        return -1;
++    }
++
++    ret = 0;
++    if (sendto(rtpSocket, (char*)packet, (int)sizeof(*header) + encryptedLength, 0,
++               (struct sockaddr*)&micAddr, AddrLen) < 0) {
++        ret = LastSocketFail();
++    }
++
++    atomic_fetch_sub(&micSendsInFlight, 1);
++    return ret;
++}
++
+ int LiGetPendingAudioFrames(void) {
+     return LbqGetItemCount(&packetQueue);
+ }
+diff --git a/src/Connection.c b/src/Connection.c
+index c07b7b07cc5e1c09128f4fd6f90b2617b76cf925..d24a323e1f1fb9929ba4f079e832bf660d113b92 100644
+--- a/src/Connection.c
++++ b/src/Connection.c
+@@ -36,6 +36,7 @@ uint32_t SunshineFeatureFlags;
+ uint32_t EncryptionFeaturesSupported;
+ uint32_t EncryptionFeaturesRequested;
+ uint32_t EncryptionFeaturesEnabled;
++bool MicrophoneStreamNegotiated;
+ 
+ // Connection stages
+ static const char* stageNames[STAGE_MAX] = {
+@@ -271,6 +272,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
+     VideoPortNumber = 0;
+     ControlPortNumber = 0;
+     AudioPortNumber = 0;
++    MicrophoneStreamNegotiated = false;
+ 
+     // Parse RTSP port number from RTSP session URL
+     if (!parseRtspPortNumberFromUrl(serverInfo->rtspSessionUrl, &RtspPortNumber)) {
+diff --git a/src/Limelight-internal.h b/src/Limelight-internal.h
+index d41a55c45b65d173d9ec65d7dc08c9aa7d5642de..823de681723d2523408e1ef562c858b92fbbb3f7 100644
+--- a/src/Limelight-internal.h
++++ b/src/Limelight-internal.h
+@@ -87,6 +87,9 @@ extern uint32_t EncryptionFeaturesEnabled;
+ // Client feature flags for x-ml-general.featureFlags SDP attribute
+ #define ML_FF_FEC_STATUS 0x01 // Client sends SS_FRAME_FEC_STATUS for frame losses
+ #define ML_FF_SESSION_ID_V1 0x02 // Client supports X-SS-Ping-Payload and X-SS-Connect-Data
++#define ML_FF_MICROPHONE_V1 0x40000000 // Client sends SS_MIC_PACKET_HEADER packets on the audio port
++
++extern bool MicrophoneStreamNegotiated;
+ 
+ #define UDP_RECV_POLL_TIMEOUT_MS 100
+ 
+diff --git a/src/Limelight.h b/src/Limelight.h
+index 552d54ad41818805d2cfd96511b4cc6f75a0e2da..9c123b9a0521f0218767eb10bdaa51d13436631e 100644
+--- a/src/Limelight.h
++++ b/src/Limelight.h
+@@ -100,6 +100,11 @@ typedef struct _STREAM_CONFIGURATION {
+     // in /launch and /resume requests.
+     char remoteInputAesKey[16];
+     char remoteInputAesIv[16];
++
++    // If true, the client intends to stream microphone audio to the host using
++    // LiSendMicrophoneOpusData(). This is only negotiated if the host advertises
++    // LI_FF_MICROPHONE_V1. Use LiIsMicrophoneStreamActive() to check the result.
++    bool enableMicrophone;
+ } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
+ 
+ // Use this function to zero the stream configuration when allocated on the stack or heap
+@@ -1017,8 +1022,20 @@ void LiRequestIdrFrame(void);
+ // This function returns any extended feature flags supported by the host.
+ #define LI_FF_PEN_TOUCH_EVENTS        0x01 // LiSendTouchEvent()/LiSendPenEvent() supported
+ #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported
++#define LI_FF_MICROPHONE_V1           0x40000000 // LiSendMicrophoneOpusData() supported
+ uint32_t LiGetHostFeatureFlags(void);
+ 
++// Returns true if microphone passthrough was negotiated for the current connection
++// (STREAM_CONFIGURATION.enableMicrophone was set and the host supports it) and the
++// audio stream is running.
++bool LiIsMicrophoneStreamActive(void);
++
++// Sends one Opus packet of microphone audio (48 kHz, mono, any standard Opus frame duration)
++// to the host. The packet is always encrypted. This function must only be called from a single
++// thread at a time. Returns 0 on success, -1 if the microphone stream is not active, -2 if the
++// packet is invalid, or a socket error code.
++int LiSendMicrophoneOpusData(const unsigned char* opusData, int opusLength);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/SdpGenerator.c b/src/SdpGenerator.c
+index 5ea5cbbed35bf499b3b453d451c440c626a39ea1..2d74aeccabc3cf75a91c52d6652b5b2af482b8f7 100644
+--- a/src/SdpGenerator.c
++++ b/src/SdpGenerator.c
+@@ -270,6 +270,17 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
+     if (IS_SUNSHINE()) {
+         // Send client feature flags to Sunshine hosts
+         uint32_t moonlightFeatureFlags = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
++
++        // Microphone passthrough requires session IDs, which we always support above
++        MicrophoneStreamNegotiated = StreamConfig.enableMicrophone && (SunshineFeatureFlags & LI_FF_MICROPHONE_V1);
++        if (MicrophoneStreamNegotiated) {
++            moonlightFeatureFlags |= ML_FF_MICROPHONE_V1;
++            Limelog("Microphone passthrough negotiated\n");
++        }
++        else if (StreamConfig.enableMicrophone) {
++            Limelog("Microphone passthrough requested, but the host does not support it\n");
++        }
++
+         snprintf(payloadStr, sizeof(payloadStr), "%" PRIu32, moonlightFeatureFlags);
+         err |= addAttributeString(&optionHead, "x-ml-general.featureFlags", payloadStr);
+ 
+diff --git a/src/Video.h b/src/Video.h
+index 737d23c7e4f9066bbc28424bed66413b19417791..b3cee2dd33532c8961f602376b22a5ac55987d72 100644
+--- a/src/Video.h
++++ b/src/Video.h
+@@ -53,6 +53,31 @@ typedef struct _SS_PING {
+     uint32_t sequenceNumber;
+ } SS_PING, *PSS_PING;
+ 
++// Microphone passthrough (protocol extension, negotiated with LI_FF_MICROPHONE_V1/ML_FF_MICROPHONE_V1)
++//
++// Sent from the client's audio socket to the host's audio port. The header is followed
++// by one AES-GCM encrypted Opus packet (48 kHz, mono). The 0xFF lead byte can never begin
++// a ping, since ping payloads are always printable characters.
++//
++// AES-GCM uses the remote input key with a 12-byte IV of:
++//   bytes 0-3: sequenceNumber (big-endian), bytes 4-9: zero, byte 10: 'C', byte 11: 'M'
++//
++// Fields are big-endian
++#define SS_MIC_PACKET_MAGIC 0xFF4D4943 // "\xFFMIC"
++#define SS_MIC_PACKET_VERSION 1
++#define SS_MIC_SAMPLE_RATE 48000
++#define SS_MIC_CHANNELS 1
++#define SS_MIC_MAX_OPUS_PAYLOAD 1000
++typedef struct _SS_MIC_PACKET_HEADER {
++    uint32_t magic;
++    uint8_t version;
++    uint8_t flags; // Reserved, must be zero
++    uint16_t reserved;
++    char sessionId[16]; // Same value as the audio ping payload (X-SS-Ping-Payload)
++    uint32_t sequenceNumber;
++    uint8_t tag[16]; // AES-GCM tag
++} SS_MIC_PACKET_HEADER, *PSS_MIC_PACKET_HEADER;
++
+ // Fields are big-endian
+ #define SS_FRAME_FEC_PTYPE 0x5502
+ typedef struct _SS_FRAME_FEC_STATUS {

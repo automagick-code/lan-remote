@@ -1,0 +1,2121 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 6024df7cdb6159e7e0df997813497ed19955ffd4..a7d502585a5f487a68a4d6803041ee2f4b18c23f 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -973,6 +973,86 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
+     </tr>
+ </table>
+ 
++### mic_passthrough
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            Accepts microphone audio from clients that support it (they must enable microphone streaming) and plays it
++            into a virtual microphone on the host, so games and voice chat apps can use the client's microphone.
++            <br>
++            <br>
++            On Windows, the virtual microphone is the "Steam Streaming Microphone" (installed automatically from Steam
++            when [install_steam_audio_drivers](#install_steam_audio_drivers) is enabled) or
++            [VB-Audio Virtual Cable](https://vb-audio.com/Cable/). On Linux, Sunshine creates a "Sunshine Microphone"
++            source with PulseAudio or PipeWire.
++            @note{This option is only supported on Windows and Linux.}
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">@code{}
++            enabled
++            @endcode</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            mic_passthrough = enabled
++            @endcode</td>
++    </tr>
++</table>
++
++### mic_device
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            The virtual microphone device that client microphone audio is played into. On Windows, this is the
++            playback side of a virtual cable (for example "CABLE Input"); the matching recording device is what
++            applications use. If unset, the device is chosen automatically.
++            @note{This option is only supported on Windows.}
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">Sunshine selects the Steam Streaming Microphone, then VB-Audio Virtual Cable.</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            mic_device = CABLE Input (VB-Audio Virtual Cable)
++            @endcode</td>
++    </tr>
++</table>
++
++### mic_set_default
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            Makes the virtual microphone the default recording device while a client is streaming its microphone,
++            and restores the previous default afterwards. This lets applications use the client's microphone
++            without any configuration.
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">@code{}
++            enabled
++            @endcode</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            mic_set_default = enabled
++            @endcode</td>
++    </tr>
++</table>
++
+ ### adapter_name
+ 
+ <table>
+diff --git a/src/compat/moonlight.h b/src/compat/moonlight.h
+index 144fab1a4a804cf2a7efdf4881ae63b9a280c1e7..71e99d7e649aa0b257ed20c19ed058179fd7c509 100644
+--- a/src/compat/moonlight.h
++++ b/src/compat/moonlight.h
+@@ -12,3 +12,37 @@
+ extern "C" {
+ #include <moonlight-common-c/src/Limelight-internal.h>
+ }
++
++// Microphone passthrough protocol extension. Newer moonlight-common-c revisions provide these
++// definitions; they're duplicated here so Sunshine also builds against older submodule revisions.
++// See SS_MIC_PACKET_HEADER in moonlight-common-c/src/Video.h for the wire format.
++#ifndef LI_FF_MICROPHONE_V1
++  #define LI_FF_MICROPHONE_V1 0x40000000  ///< Host feature flag: accepts microphone packets.
++#endif
++#ifndef ML_FF_MICROPHONE_V1
++  #define ML_FF_MICROPHONE_V1 0x40000000  ///< Client feature flag: sends microphone packets.
++#endif
++#ifndef SS_MIC_PACKET_MAGIC
++  #define SS_MIC_PACKET_MAGIC 0xFF4D4943  ///< Big-endian magic that starts every microphone packet.
++  #define SS_MIC_PACKET_VERSION 1  ///< Microphone packet format version.
++  #define SS_MIC_SAMPLE_RATE 48000  ///< Microphone Opus sample rate.
++  #define SS_MIC_CHANNELS 1  ///< Microphone Opus channel count.
++  #define SS_MIC_MAX_OPUS_PAYLOAD 1000  ///< Largest Opus payload carried by one microphone packet.
++
++  #pragma pack(push, 1)
++
++/**
++ * @brief Header of a client microphone packet; an AES-GCM encrypted Opus packet follows.
++ */
++typedef struct _SS_MIC_PACKET_HEADER {
++  uint32_t magic;  ///< SS_MIC_PACKET_MAGIC (big-endian).
++  uint8_t version;  ///< SS_MIC_PACKET_VERSION.
++  uint8_t flags;  ///< Reserved, zero.
++  uint16_t reserved;  ///< Reserved, zero.
++  char sessionId[16];  ///< Audio ping payload identifying the session.
++  uint32_t sequenceNumber;  ///< Packet sequence number (big-endian), also the AES-GCM IV counter.
++  uint8_t tag[16];  ///< AES-GCM tag; the ciphertext follows immediately.
++} SS_MIC_PACKET_HEADER, *PSS_MIC_PACKET_HEADER;
++
++  #pragma pack(pop)
++#endif
+diff --git a/src/config.cpp b/src/config.cpp
+index 77d2d466e3d080d37107e46351638ed2e071505f..816e3f1b19198a0ff4dadd8011b645bac6bad205 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -804,6 +804,9 @@ namespace config {
+     true,  // stream audio
+     true,  // install_steam_drivers
+     false,  // external_audio
++    true,  // mic_passthrough
++    {},  // mic_device
++    true,  // mic_set_default
+   };
+ 
+   /**
+@@ -1811,6 +1814,9 @@ namespace config {
+     bool_f(vars, "stream_audio", audio.stream);
+     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
+     bool_f(vars, "external_audio", audio.external_audio);
++    bool_f(vars, "mic_passthrough", audio.mic_passthrough);
++    string_f(vars, "mic_device", audio.mic_device);
++    bool_f(vars, "mic_set_default", audio.mic_set_default);
+ 
+     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+ 
+diff --git a/src/config.h b/src/config.h
+index dc890e2ee40a47f69c120857a3ab0ca381f72440..93340fd34d114f556413bdef111055afea970384 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -242,6 +242,9 @@ namespace config {
+     bool stream;  ///< Enable audio streaming to clients
+     bool install_steam_drivers;  ///< Install Steam audio drivers for enhanced compatibility
+     bool external_audio;  ///< Windows capture-only mode; an external router owns endpoint defaults and formats.
++    bool mic_passthrough;  ///< Accept microphone audio from clients and play it into a virtual microphone
++    std::string mic_device;  ///< Virtual microphone device to use; chosen automatically when empty
++    bool mic_set_default;  ///< Make the virtual microphone the default recording device while clients stream to it
+   };
+ 
+   /**
+diff --git a/src/platform/common.h b/src/platform/common.h
+index b2616887be3b155e3ffca79a581edec3b286b052..aca065b194762da994d7fcecdab6fd776255777c 100644
+--- a/src/platform/common.h
++++ b/src/platform/common.h
+@@ -880,6 +880,30 @@ namespace platf {
+     virtual ~mic_t() = default;
+   };
+ 
++#if defined(_WIN32) || defined(__linux__) || defined(__FreeBSD__)
++  constexpr bool remote_mic_supported = true;  ///< Whether this platform can play client microphone audio into a virtual microphone.
++#else
++  constexpr bool remote_mic_supported = false;  ///< Whether this platform can play client microphone audio into a virtual microphone.
++#endif
++
++  /**
++   * @brief Virtual microphone that plays client microphone audio for host applications to record.
++   * @details Destroying the last instance restores the host's default recording device.
++   */
++  class remote_mic_t {
++  public:
++    /**
++     * @brief Queue mono 48 kHz PCM samples for playback into the virtual microphone.
++     *
++     * @param samples Floating-point PCM samples.
++     * @param frame_count Number of samples.
++     * @return 0 on success, or a negative value if the device failed and should be recreated.
++     */
++    virtual int write(const float *samples, int frame_count) = 0;
++
++    virtual ~remote_mic_t() = default;
++  };
++
+   /**
+    * @brief Platform audio controller that manages sinks and microphone capture.
+    */
+@@ -920,6 +944,17 @@ namespace platf {
+      */
+     virtual std::optional<sink_t> sink_info() = 0;
+ 
++    /**
++     * @brief Open the virtual microphone that client microphone audio is played into.
++     * @details The first open instance may make the virtual microphone the default recording device.
++     *          The returned object must be destroyed before this audio control.
++     *
++     * @return Virtual microphone, or nullptr if the platform or system has none available.
++     */
++    virtual std::unique_ptr<remote_mic_t> remote_mic() {
++      return nullptr;
++    }
++
+     /**
+      * @brief Destroy the audio control.
+      */
+diff --git a/src/platform/linux/audio.cpp b/src/platform/linux/audio.cpp
+index f13e0db7cc26011cc48d796f7f101ddcf0b39a03..0c954a4404330f87ad27e24dc930e300f8bb437a 100644
+--- a/src/platform/linux/audio.cpp
++++ b/src/platform/linux/audio.cpp
+@@ -6,6 +6,10 @@
+ #include <algorithm>
+ #include <array>
+ #include <bitset>
++#include <format>
++#include <functional>
++#include <mutex>
++#include <optional>
+ #include <sstream>
+ #include <thread>
+ 
+@@ -172,6 +176,43 @@ namespace platf {
+     return mic;
+   }
+ 
++  /**
++   * @brief PulseAudio playback stream into Sunshine's virtual microphone sink.
++   */
++  struct remote_mic_pa_t: public remote_mic_t {
++    util::safe_ptr<pa_simple, &pa_simple_free> stream;  ///< Playback stream into the virtual microphone sink.
++    std::function<void()> release;  ///< Releases this user of the virtual microphone devices.
++
++    ~remote_mic_pa_t() override {
++      stream.reset();
++      if (release) {
++        release();
++      }
++    }
++
++    int write(const float *samples, int frame_count) override {
++      // Cap the latency so a backlog from network jitter doesn't build up
++      constexpr pa_usec_t max_latency_us = 150'000;
++
++      int status;
++      auto latency = pa_simple_get_latency(stream.get(), &status);
++      if (latency == (pa_usec_t) -1) {
++        BOOST_LOG(warning) << "Virtual microphone pa_simple_get_latency() failed: "sv << pa_strerror(status);
++        return -1;
++      }
++      if (latency > max_latency_us) {
++        return 0;
++      }
++
++      if (pa_simple_write(stream.get(), samples, frame_count * sizeof(float), &status) < 0) {
++        BOOST_LOG(warning) << "Virtual microphone pa_simple_write() failed: "sv << pa_strerror(status);
++        return -1;
++      }
++
++      return 0;
++    }
++  };
++
+   namespace pa {
+     template<bool B, class T>
+     struct add_const_helper;
+@@ -693,6 +734,223 @@ namespace platf {
+         return 0;
+       }
+ 
++      static constexpr auto remote_mic_sink = "sink-sunshine-mic";  ///< Null sink that client microphone audio is played into.
++      static constexpr auto remote_mic_source = "sunshine-mic";  ///< Source remapped from the sink monitor for applications to record.
++
++      std::mutex remote_mic_mutex;  ///< Guards virtual microphone reference counting and default-source state.
++      int remote_mic_refs = 0;  ///< Number of open virtual microphones.
++      std::uint32_t remote_mic_sink_module = PA_INVALID_INDEX;  ///< Module index of the virtual microphone sink.
++      std::uint32_t remote_mic_source_module = PA_INVALID_INDEX;  ///< Module index of the virtual microphone source.
++      std::optional<std::string> saved_default_source;  ///< Default source replaced by the virtual microphone.
++
++      /**
++       * @brief Load a PulseAudio module.
++       *
++       * @param name Module name.
++       * @param args Module arguments.
++       * @return Module index, or PA_INVALID_INDEX on failure.
++       */
++      std::uint32_t load_module(const char *name, const std::string &args) {
++        auto alarm = safe::make_alarm<int>();
++
++        op_t op {pa_context_load_module(ctx.get(), name, args.c_str(), cb_i, alarm.get())};
++        if (!op) {
++          return PA_INVALID_INDEX;
++        }
++
++        alarm->wait();
++        return static_cast<std::uint32_t>(*alarm->status());
++      }
++
++      /**
++       * @brief Find the module that owns a sink or source.
++       *
++       * @param name Sink or source name.
++       * @param source `true` to look up a source, `false` for a sink.
++       * @return Owning module index, or PA_INVALID_INDEX if it doesn't exist.
++       */
++      std::uint32_t find_owner_module(const std::string &name, bool source) {
++        auto alarm = safe::make_alarm<int>();
++        std::uint32_t owner = PA_INVALID_INDEX;
++
++        // PulseAudio calls back once per match and then once more with a null pointer
++        // at the end of the list (or on error), so only ring the alarm at the end.
++        cb_t<pa_sink_info *> sink_f = [&](ctx_t::pointer, const pa_sink_info *info, int) {
++          if (info) {
++            owner = info->owner_module;
++            return;
++          }
++          alarm->ring(0);
++        };
++        cb_t<pa_source_info *> source_f = [&](ctx_t::pointer, const pa_source_info *info, int) {
++          if (info) {
++            owner = info->owner_module;
++            return;
++          }
++          alarm->ring(0);
++        };
++
++        op_t op {
++          source ?
++            pa_context_get_source_info_by_name(ctx.get(), name.c_str(), cb<pa_source_info *>, &source_f) :
++            pa_context_get_sink_info_by_name(ctx.get(), name.c_str(), cb<pa_sink_info *>, &sink_f)
++        };
++        if (!op) {
++          return PA_INVALID_INDEX;
++        }
++
++        alarm->wait();
++        return owner;
++      }
++
++      /**
++       * @brief Get default source name.
++       *
++       * @return PulseAudio name of the current default source, or an empty string.
++       */
++      std::string get_default_source_name() {
++        std::string source_name;
++        auto alarm = safe::make_alarm<int>();
++
++        cb_simple_t<pa_server_info *> server_f = [&](ctx_t::pointer, const pa_server_info *server_info) {
++          if (server_info && server_info->default_source_name) {
++            source_name = server_info->default_source_name;
++          }
++          alarm->ring(0);
++        };
++
++        op_t server_op {pa_context_get_server_info(ctx.get(), cb<pa_server_info *>, &server_f)};
++        if (server_op) {
++          alarm->wait();
++        }
++        return source_name;
++      }
++
++      /**
++       * @brief Set the default source.
++       *
++       * @param source Source name.
++       * @return 0 on success, nonzero on failure.
++       */
++      int set_default_source(const std::string &source) {
++        auto alarm = safe::make_alarm<int>();
++
++        op_t op {pa_context_set_default_source(ctx.get(), source.c_str(), success_cb, alarm.get())};
++        if (!op) {
++          return -1;
++        }
++
++        alarm->wait();
++        return *alarm->status();
++      }
++
++      /**
++       * @brief Create (or reuse) the virtual microphone sink and source.
++       * @details Must be called with `remote_mic_mutex` held.
++       *
++       * @return `true` if both devices exist.
++       */
++      bool create_remote_mic_devices() {
++        // Reuse devices left behind by a previous instance
++        remote_mic_sink_module = find_owner_module(remote_mic_sink, false);
++        if (remote_mic_sink_module == PA_INVALID_INDEX) {
++          remote_mic_sink_module = load_module(
++            "module-null-sink",
++            std::format("sink_name={} rate=48000 channels=1 format=float32le sink_properties=device.description=Sunshine-Microphone-Input", remote_mic_sink)
++          );
++          if (remote_mic_sink_module == PA_INVALID_INDEX) {
++            BOOST_LOG(error) << "Couldn't create virtual microphone sink: "sv << pa_strerror(pa_context_errno(ctx.get()));
++            return false;
++          }
++        }
++
++        // Expose the sink's monitor as a regular source, since many applications hide monitor sources
++        remote_mic_source_module = find_owner_module(remote_mic_source, true);
++        if (remote_mic_source_module == PA_INVALID_INDEX) {
++          remote_mic_source_module = load_module(
++            "module-remap-source",
++            std::format("source_name={} master={}.monitor source_properties=device.description=Sunshine-Microphone", remote_mic_source, remote_mic_sink)
++          );
++          if (remote_mic_source_module == PA_INVALID_INDEX) {
++            BOOST_LOG(error) << "Couldn't create virtual microphone source: "sv << pa_strerror(pa_context_errno(ctx.get()));
++            unload_null(remote_mic_sink_module);
++            remote_mic_sink_module = PA_INVALID_INDEX;
++            return false;
++          }
++        }
++
++        return true;
++      }
++
++      /**
++       * @brief Remove the virtual microphone devices and restore the default source.
++       * @details Must be called with `remote_mic_mutex` held.
++       */
++      void destroy_remote_mic_devices() {
++        if (saved_default_source) {
++          if (!saved_default_source->empty() && *saved_default_source != remote_mic_source) {
++            set_default_source(*saved_default_source);
++          }
++          saved_default_source.reset();
++        }
++
++        unload_null(remote_mic_source_module);
++        unload_null(remote_mic_sink_module);
++        remote_mic_source_module = PA_INVALID_INDEX;
++        remote_mic_sink_module = PA_INVALID_INDEX;
++      }
++
++      std::unique_ptr<remote_mic_t> remote_mic() override {
++        std::lock_guard lg {remote_mic_mutex};
++
++        if (remote_mic_refs == 0) {
++          if (!create_remote_mic_devices()) {
++            return nullptr;
++          }
++
++          if (config::audio.mic_set_default) {
++            saved_default_source = get_default_source_name();
++            if (set_default_source(remote_mic_source)) {
++              BOOST_LOG(warning) << "Couldn't make the virtual microphone the default source"sv;
++            }
++          }
++        }
++
++        auto mic = std::make_unique<remote_mic_pa_t>();
++
++        pa_sample_spec ss {PA_SAMPLE_FLOAT32, 48000, 1};
++        pa_buffer_attr pa_attr = {
++          .maxlength = uint32_t(-1),
++          .tlength = (uint32_t) pa_usec_to_bytes(60'000, &ss),
++          .prebuf = uint32_t(-1),
++          .minreq = uint32_t(-1),
++          .fragsize = uint32_t(-1)
++        };
++
++        int status;
++        mic->stream.reset(
++          pa_simple_new(nullptr, "sunshine", PA_STREAM_PLAYBACK, remote_mic_sink, "sunshine-microphone", &ss, nullptr, &pa_attr, &status)
++        );
++        if (!mic->stream) {
++          BOOST_LOG(error) << "Couldn't open virtual microphone stream: "sv << pa_strerror(status);
++          if (remote_mic_refs == 0) {
++            destroy_remote_mic_devices();
++          }
++          return nullptr;
++        }
++
++        ++remote_mic_refs;
++        mic->release = [this]() {
++          std::lock_guard lg {remote_mic_mutex};
++          if (--remote_mic_refs == 0) {
++            destroy_remote_mic_devices();
++          }
++        };
++
++        BOOST_LOG(info) << "Playing client microphone into ["sv << remote_mic_source << ']';
++        return mic;
++      }
++
+       ~server_t() override {
+         unload_null(index.stereo);
+         unload_null(index.surround51);
+diff --git a/src/platform/windows/audio.cpp b/src/platform/windows/audio.cpp
+index d12d015c0d3a7a140a6f447162a8cccfae48ff40..44edf229cdd6fd41bd407c69b118efc076fa1968 100644
+--- a/src/platform/windows/audio.cpp
++++ b/src/platform/windows/audio.cpp
+@@ -5,9 +5,14 @@
+ #define INITGUID
+ 
+ // standard includes
++#include <algorithm>
+ #include <array>
++#include <cstring>
++#include <filesystem>
+ #include <format>
++#include <fstream>
+ #include <functional>
++#include <mutex>
+ #include <type_traits>
+ #include <utility>
+ 
+@@ -58,8 +63,25 @@ namespace {
+   constexpr auto SAMPLE_RATE = 48000;
+ #ifdef STEAM_DRIVER_SUBDIR
+   constexpr auto STEAM_AUDIO_DRIVER_PATH = L"%CommonProgramFiles(x86)%\\Steam\\drivers\\Windows10\\" STEAM_DRIVER_SUBDIR L"\\SteamStreamingSpeakers.inf";
++  constexpr auto STEAM_MIC_DRIVER_PATH = L"%CommonProgramFiles(x86)%\\Steam\\drivers\\Windows10\\" STEAM_DRIVER_SUBDIR L"\\SteamStreamingMicrophone.inf";
+ #endif
+ 
++  /**
++   * @brief Virtual audio cables that can act as a microphone, in order of preference.
++   * @details Each adapter exposes a playback endpoint that Sunshine plays client audio into
++   *          and a recording endpoint that host applications use as a microphone.
++   */
++  constexpr std::array<const wchar_t *, 2> REMOTE_MIC_ADAPTERS = {
++    L"Steam Streaming Microphone",
++    L"VB-Audio Virtual Cable",
++  };
++
++  /**
++   * @brief File recording the default recording devices replaced by the virtual microphone.
++   * @details It lets Sunshine restore them on the next start if it exits while a client microphone is active.
++   */
++  constexpr auto REMOTE_MIC_RESTORE_FILE = "mic_default_capture_restore.txt";
++
+   constexpr auto waveformat_mask_stereo = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+ 
+   constexpr auto waveformat_mask_surround51_with_backspeakers = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT |
+@@ -194,6 +216,10 @@ namespace {
+     result += std::format("{} {} ", static_cast<int>(waveformat.Samples.wValidBitsPerSample), static_cast<int>(waveformat.Format.nSamplesPerSec));
+ 
+     switch (waveformat.dwChannelMask) {
++      case SPEAKER_FRONT_CENTER:
++        result += "1.0";
++        break;
++
+       case waveformat_mask_stereo:
+         result += "2.0";
+         break;
+@@ -218,6 +244,127 @@ namespace {
+     return result;
+   }
+ 
++  /**
++   * @brief Read an endpoint format, converting a plain format into its extensible form.
++   *
++   * @param format Endpoint format.
++   * @param size Size of the format data in bytes.
++   * @return Extensible format, or `std::nullopt` if the data is too short.
++   */
++  std::optional<WAVEFORMATEXTENSIBLE> to_waveformat_extensible(const WAVEFORMATEX *format, std::size_t size) {
++    if (!format || size < sizeof(WAVEFORMATEX)) {
++      return std::nullopt;
++    }
++
++    if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
++      if (size < sizeof(WAVEFORMATEXTENSIBLE)) {
++        return std::nullopt;
++      }
++
++      WAVEFORMATEXTENSIBLE extensible;
++      std::memcpy(&extensible, format, sizeof(extensible));
++      return extensible;
++    }
++
++    WAVEFORMATEXTENSIBLE extensible {};
++    extensible.Format = *format;
++    extensible.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++    extensible.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
++    extensible.Samples.wValidBitsPerSample = format->wBitsPerSample;
++    extensible.SubFormat = format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
++    extensible.dwChannelMask = format->nChannels == 1 ? SPEAKER_FRONT_CENTER :
++                               format->nChannels == 2 ? waveformat_mask_stereo :
++                                                        0;
++    return extensible;
++  }
++
++  /**
++   * @brief Copy a format with a different channel count and sample rate.
++   *
++   * @param base Format whose sample type and bit depth are kept.
++   * @param channels Channel count.
++   * @param sample_rate Sample rate in Hz.
++   * @return Adjusted format.
++   */
++  WAVEFORMATEXTENSIBLE with_channels_and_rate(const WAVEFORMATEXTENSIBLE &base, WORD channels, DWORD sample_rate) {
++    auto format = base;
++    format.Format.nChannels = channels;
++    format.Format.nSamplesPerSec = sample_rate;
++    format.Format.nBlockAlign = channels * format.Format.wBitsPerSample / 8;
++    format.Format.nAvgBytesPerSec = sample_rate * format.Format.nBlockAlign;
++    if (channels != base.Format.nChannels) {
++      format.dwChannelMask = channels == 1 ? SPEAKER_FRONT_CENTER : waveformat_mask_stereo;
++    }
++    return format;
++  }
++
++  /**
++   * @brief Check whether two endpoint formats carry samples identically.
++   *
++   * @param a First format.
++   * @param b Second format.
++   * @return `true` if channels, sample rate, bit depth and sample type are the same.
++   */
++  bool same_sample_layout(const WAVEFORMATEXTENSIBLE &a, const WAVEFORMATEXTENSIBLE &b) {
++    return a.Format.nChannels == b.Format.nChannels &&
++           a.Format.nSamplesPerSec == b.Format.nSamplesPerSec &&
++           a.Format.wBitsPerSample == b.Format.wBitsPerSample &&
++           a.Samples.wValidBitsPerSample == b.Samples.wValidBitsPerSample &&
++           a.SubFormat == b.SubFormat;
++  }
++
++  /**
++   * @brief Playback and recording formats to try on a virtual microphone cable.
++   */
++  struct remote_mic_format_pair_t {
++    WAVEFORMATEXTENSIBLE render;  ///< Format for the playback side.
++    WAVEFORMATEXTENSIBLE capture;  ///< Format for the recording side.
++  };
++
++  /**
++   * @brief List formats that make both sides of a virtual cable agree, best first.
++   * @details Virtual cables pass samples through without converting them, so the playback and
++   *          recording sides must use the same format. Identical formats are tried first, preferring
++   *          the recording side's channel count and Opus's 48 kHz. If no identical format is accepted,
++   *          each side keeps its own channel count and sample type, and only the sample rate is matched.
++   *
++   * @param render Current playback-side format.
++   * @param capture Current recording-side format.
++   * @return Format pairs to try in order.
++   */
++  std::vector<remote_mic_format_pair_t> remote_mic_format_pairs(const WAVEFORMATEXTENSIBLE &render, const WAVEFORMATEXTENSIBLE &capture) {
++    std::vector<remote_mic_format_pair_t> pairs;
++    auto add = [&pairs](const WAVEFORMATEXTENSIBLE &render_format, const WAVEFORMATEXTENSIBLE &capture_format) {
++      auto duplicate = std::ranges::any_of(pairs, [&](const auto &pair) {
++        return same_sample_layout(pair.render, render_format) && same_sample_layout(pair.capture, capture_format);
++      });
++      if (!duplicate) {
++        pairs.push_back({render_format, capture_format});
++      }
++    };
++
++    const std::array<DWORD, 3> rates = {48000, render.Format.nSamplesPerSec, capture.Format.nSamplesPerSec};
++    const std::array<WORD, 2> channel_counts = {
++      std::clamp<WORD>(capture.Format.nChannels, 1, 2),
++      std::clamp<WORD>(render.Format.nChannels, 1, 2),
++    };
++
++    for (const auto *base : {&render, &capture}) {
++      for (auto channels : channel_counts) {
++        for (auto rate : rates) {
++          auto format = with_channels_and_rate(*base, channels, rate);
++          add(format, format);
++        }
++      }
++    }
++
++    for (auto rate : rates) {
++      add(with_channels_and_rate(render, render.Format.nChannels, rate), with_channels_and_rate(capture, capture.Format.nChannels, rate));
++    }
++
++    return pairs;
++  }
++
+ }  // namespace
+ 
+ using namespace std::literals;
+@@ -263,6 +410,10 @@ namespace platf::audio {
+    * @brief COM pointer to the WASAPI capture client interface.
+    */
+   using audio_capture_t = util::safe_ptr<IAudioCaptureClient, &Release<IAudioCaptureClient>>;
++  /**
++   * @brief COM pointer to the WASAPI render client interface.
++   */
++  using audio_render_t = util::safe_ptr<IAudioRenderClient, &Release<IAudioRenderClient>>;
+   /**
+    * @brief CoTaskMem-allocated WAVEFORMATEX pointer.
+    */
+@@ -1199,15 +1350,16 @@ namespace platf::audio {
+     /**
+      * @brief Search for currently present audio device_id using multiple match fields.
+      * @param match_list Pairs of match fields and values
++     * @param flow Whether to search playback (eRender) or recording (eCapture) endpoints.
+      * @return Optional pair of matched field and device_id
+      */
+-    std::optional<matched_field_t> find_device_id(const match_fields_list_t &match_list) {
++    std::optional<matched_field_t> find_device_id(const match_fields_list_t &match_list, EDataFlow flow = eRender) {
+       if (match_list.empty()) {
+         return std::nullopt;
+       }
+ 
+       collection_t collection;
+-      auto status = device_enum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection);
++      auto status = device_enum->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &collection);
+       if (FAILED(status)) {
+         BOOST_LOG(error) << "Couldn't enumerate: [0x"sv << util::hex(status).to_string_view() << ']';
+         return std::nullopt;
+@@ -1341,6 +1493,35 @@ namespace platf::audio {
+      * @return `true` if installation was successful.
+      */
+     bool install_steam_audio_drivers() {
++#ifdef STEAM_DRIVER_SUBDIR
++      return install_steam_driver(STEAM_AUDIO_DRIVER_PATH, "Steam Streaming Speakers"sv);
++#else
++      BOOST_LOG(warning) << "Unable to install Steam Streaming Speakers on unknown architecture"sv;
++      return false;
++#endif
++    }
++
++    /**
++     * @brief Installs the Steam Streaming Microphone driver, if present.
++     * @return `true` if installation was successful.
++     */
++    bool install_steam_microphone_driver() {
++#ifdef STEAM_DRIVER_SUBDIR
++      return install_steam_driver(STEAM_MIC_DRIVER_PATH, "Steam Streaming Microphone"sv);
++#else
++      BOOST_LOG(warning) << "Unable to install Steam Streaming Microphone on unknown architecture"sv;
++      return false;
++#endif
++    }
++
++    /**
++     * @brief Installs one of Steam's virtual audio drivers while preserving the default playback device.
++     *
++     * @param driver_path_template INF path, which may contain environment variables.
++     * @param name Driver name used in log messages.
++     * @return `true` if installation was successful.
++     */
++    bool install_steam_driver(const wchar_t *driver_path_template, std::string_view name) {
+ #ifdef STEAM_DRIVER_SUBDIR
+       // MinGW's libnewdev.a is missing DiInstallDriverW() even though the headers have it,
+       // so we have to load it at runtime. It's Vista or later, so it will always be available.
+@@ -1362,11 +1543,11 @@ namespace platf::audio {
+       // Get the current default audio device (if present)
+       auto old_default_dev = default_device(device_enum);
+ 
+-      // Install the Steam Streaming Speakers driver
++      // Install the Steam driver
+       std::array<WCHAR, MAX_PATH> driver_path = {};
+-      ExpandEnvironmentStringsW(STEAM_AUDIO_DRIVER_PATH, driver_path.data(), driver_path.size());
++      ExpandEnvironmentStringsW(driver_path_template, driver_path.data(), driver_path.size());
+       if (fn_DiInstallDriverW(nullptr, driver_path.data(), 0, nullptr)) {
+-        BOOST_LOG(info) << "Successfully installed Steam Streaming Speakers"sv;
++        BOOST_LOG(info) << "Successfully installed "sv << name;
+ 
+         // Wait for 5 seconds to allow the audio subsystem to reconfigure things before
+         // modifying the default audio device or enumerating devices again.
+@@ -1388,7 +1569,7 @@ namespace platf::audio {
+         auto err = GetLastError();
+         switch (err) {
+           case ERROR_ACCESS_DENIED:
+-            BOOST_LOG(warning) << "Administrator privileges are required to install Steam Streaming Speakers"sv;
++            BOOST_LOG(warning) << "Administrator privileges are required to install "sv << name;
+             break;
+           case ERROR_FILE_NOT_FOUND:
+           case ERROR_PATH_NOT_FOUND:
+@@ -1402,11 +1583,277 @@ namespace platf::audio {
+         return false;
+       }
+ #else
+-      BOOST_LOG(warning) << "Unable to install Steam Streaming Speakers on unknown architecture"sv;
++      BOOST_LOG(warning) << "Unable to install "sv << name << " on unknown architecture"sv;
+       return false;
+ #endif
+     }
+ 
++    /**
++     * @brief Playback and recording endpoints of the virtual microphone.
++     */
++    struct remote_mic_endpoints_t {
++      std::wstring render_id;  ///< Playback endpoint that client audio is played into.
++      std::wstring capture_id;  ///< Recording endpoint that host applications use, if found.
++      std::wstring adapter;  ///< Adapter (virtual cable) name.
++    };
++
++    /**
++     * @brief Read the adapter friendly name of an endpoint.
++     *
++     * @param device_id Endpoint device ID.
++     * @return Adapter friendly name, or an empty string if unavailable.
++     */
++    std::wstring get_adapter_name(const std::wstring &device_id) {
++      device_t device;
++      if (FAILED(device_enum->GetDevice(device_id.c_str(), &device))) {
++        return {};
++      }
++
++      audio::prop_t prop;
++      if (FAILED(device->OpenPropertyStore(STGM_READ, &prop))) {
++        return {};
++      }
++
++      prop_var_t adapter_friendly_name;
++      if (FAILED(prop->GetValue(PKEY_DeviceInterface_FriendlyName, &adapter_friendly_name.prop)) || !adapter_friendly_name.prop.pwszVal) {
++        return {};
++      }
++
++      return adapter_friendly_name.prop.pwszVal;
++    }
++
++    /**
++     * @brief Find the configured or automatically selected virtual microphone.
++     *
++     * @return Endpoints of the virtual microphone, or `std::nullopt` if none is present.
++     */
++    std::optional<remote_mic_endpoints_t> find_remote_mic_endpoints() {
++      remote_mic_endpoints_t endpoints;
++
++      if (!config::audio.mic_device.empty()) {
++        auto matched = find_device_id(match_all_fields(utf_utils::from_utf8(config::audio.mic_device)), eRender);
++        if (!matched) {
++          BOOST_LOG(warning) << "Couldn't find the configured virtual microphone device: "sv << config::audio.mic_device;
++          return std::nullopt;
++        }
++
++        endpoints.render_id = matched->second;
++        endpoints.adapter = get_adapter_name(endpoints.render_id);
++      } else {
++        for (auto adapter : REMOTE_MIC_ADAPTERS) {
++          if (auto matched = find_device_id({{match_field_e::adapter_friendly_name, adapter}}, eRender)) {
++            endpoints.render_id = matched->second;
++            endpoints.adapter = adapter;
++            break;
++          }
++        }
++
++        if (endpoints.render_id.empty()) {
++          return std::nullopt;
++        }
++      }
++
++      // The recording side of a virtual cable shares the adapter with the playback side
++      if (!endpoints.adapter.empty()) {
++        if (auto matched = find_device_id({{match_field_e::adapter_friendly_name, endpoints.adapter}}, eCapture)) {
++          endpoints.capture_id = matched->second;
++        }
++      }
++
++      return endpoints;
++    }
++
++    /**
++     * @brief Read the format Windows uses for an endpoint.
++     *
++     * @param device_id Endpoint device ID.
++     * @return Endpoint format, or `std::nullopt` if it can't be read.
++     */
++    std::optional<WAVEFORMATEXTENSIBLE> get_device_format(const std::wstring &device_id) {
++      device_t device;
++      if (FAILED(device_enum->GetDevice(device_id.c_str(), &device))) {
++        return std::nullopt;
++      }
++
++      audio::prop_t prop;
++      prop_var_t device_format;
++      if (FAILED(device->OpenPropertyStore(STGM_READ, &prop)) || FAILED(prop->GetValue(PKEY_AudioEngine_DeviceFormat, &device_format.prop)) || device_format.prop.vt != VT_BLOB) {
++        return std::nullopt;
++      }
++
++      return to_waveformat_extensible(reinterpret_cast<const WAVEFORMATEX *>(device_format.prop.blob.pBlobData), device_format.prop.blob.cbSize);
++    }
++
++    /**
++     * @brief Change the format Windows uses for an endpoint.
++     *
++     * @param device_id Endpoint device ID.
++     * @param format New endpoint format.
++     * @return `true` on success.
++     */
++    bool set_device_format(const std::wstring &device_id, const WAVEFORMATEXTENSIBLE &format) {
++      // IPolicyConfig is undocumented, so don't pass it pointers to anything we still use
++      auto device_id_copy = device_id;
++      auto format_copy = format;
++      WAVEFORMATEXTENSIBLE mix_format {};
++      return SUCCEEDED(policy->SetDeviceFormat(device_id_copy.c_str(), reinterpret_cast<WAVEFORMATEX *>(&format_copy), reinterpret_cast<WAVEFORMATEX *>(&mix_format)));
++    }
++
++    /**
++     * @brief Give both sides of the virtual microphone the same format.
++     * @details Virtual cables pass samples through without converting them. A different sample rate
++     *          or channel count on the recording side makes the microphone slow, low-pitched and distorted.
++     *          Must be called with `remote_mic_mutex` held, before any virtual microphone stream is open.
++     *
++     * @param endpoints Endpoints of the virtual microphone.
++     */
++    void match_remote_mic_formats(const remote_mic_endpoints_t &endpoints) {
++      if (!policy || endpoints.capture_id.empty()) {
++        return;
++      }
++
++      auto render = get_device_format(endpoints.render_id);
++      auto capture = get_device_format(endpoints.capture_id);
++      if (!render || !capture) {
++        BOOST_LOG(warning) << "Couldn't read the virtual microphone's formats"sv;
++        return;
++      }
++
++      if (same_sample_layout(*render, *capture)) {
++        return;
++      }
++
++      BOOST_LOG(info) << "Virtual microphone formats don't match: playback "sv << logging::bracket(waveformat_to_pretty_string(*render))
++                      << ", recording "sv << logging::bracket(waveformat_to_pretty_string(*capture));
++
++      for (const auto &[render_format, capture_format] : remote_mic_format_pairs(*render, *capture)) {
++        if (!set_device_format(endpoints.render_id, render_format)) {
++          continue;
++        }
++
++        if (set_device_format(endpoints.capture_id, capture_format)) {
++          BOOST_LOG(info) << "Virtual microphone now uses playback "sv << logging::bracket(waveformat_to_pretty_string(render_format))
++                          << ", recording "sv << logging::bracket(waveformat_to_pretty_string(capture_format));
++          return;
++        }
++      }
++
++      set_device_format(endpoints.render_id, *render);
++      BOOST_LOG(warning) << "Couldn't match the virtual microphone's formats. Set its playback and recording devices to the same sample rate in the Windows sound settings."sv;
++    }
++
++    /**
++     * @brief Path of the file that records default recording devices to restore.
++     *
++     * @return Restore file path in Sunshine's application data directory.
++     */
++    static std::filesystem::path remote_mic_restore_file() {
++      return platf::appdata() / REMOTE_MIC_RESTORE_FILE;
++    }
++
++    /**
++     * @brief Make the virtual microphone the default recording device for all roles.
++     * @details The previous defaults are saved in memory and on disk so they can be restored.
++     *          Must be called with `remote_mic_mutex` held.
++     *
++     * @param capture_id Recording endpoint of the virtual microphone.
++     */
++    void set_remote_mic_default(const std::wstring &capture_id) {
++      if (!config::audio.mic_set_default || !policy || capture_id.empty()) {
++        return;
++      }
++
++      std::ofstream restore_file {remote_mic_restore_file(), std::ios::trunc};
++      for (int x = 0; x < (int) ERole_enum_count; ++x) {
++        auto &saved = saved_default_capture[x];
++        saved.clear();
++
++        device_t device;
++        if (SUCCEEDED(device_enum->GetDefaultAudioEndpoint(eCapture, (ERole) x, &device))) {
++          audio::wstring_t id;
++          if (SUCCEEDED(device->GetId(&id))) {
++            saved = id.get();
++          }
++        }
++
++        // An empty line means there was no default device for this role
++        restore_file << (saved == capture_id ? std::string {} : utf_utils::to_utf8(saved)) << '\n';
++
++        if (auto status = policy->SetDefaultEndpoint(capture_id.c_str(), (ERole) x); FAILED(status)) {
++          BOOST_LOG(warning) << "Couldn't make the virtual microphone the default for role ["sv << x << "]: 0x"sv << util::hex(status).to_string_view();
++        }
++      }
++
++      changed_default_capture = true;
++      BOOST_LOG(info) << "Virtual microphone is now the default recording device"sv;
++    }
++
++    /**
++     * @brief Restore default recording devices recorded in a file by a previous Sunshine instance.
++     * @details This handles Sunshine exiting while the virtual microphone was the default.
++     */
++    void restore_remote_mic_default_from_file() {
++      std::error_code ec;
++      auto path = remote_mic_restore_file();
++      if (!std::filesystem::exists(path, ec) || !policy) {
++        return;
++      }
++
++      std::ifstream restore_file {path};
++      std::string line;
++      for (int x = 0; x < (int) ERole_enum_count && std::getline(restore_file, line); ++x) {
++        if (!line.empty()) {
++          policy->SetDefaultEndpoint(utf_utils::from_utf8(line).c_str(), (ERole) x);
++        }
++      }
++      restore_file.close();
++
++      std::filesystem::remove(path, ec);
++      BOOST_LOG(info) << "Restored default recording device after unclean shutdown"sv;
++    }
++
++    /**
++     * @brief Restore the default recording devices replaced by set_remote_mic_default().
++     * @details Must be called with `remote_mic_mutex` held.
++     */
++    void restore_remote_mic_default() {
++      if (!changed_default_capture) {
++        return;
++      }
++      changed_default_capture = false;
++
++      for (int x = 0; x < (int) ERole_enum_count; ++x) {
++        const auto &saved = saved_default_capture[x];
++        if (saved.empty()) {
++          continue;
++        }
++
++        // Skip devices that disappeared while streaming
++        device_t device;
++        if (DWORD state {}; FAILED(device_enum->GetDevice(saved.c_str(), &device)) || FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) {
++          continue;
++        }
++
++        policy->SetDefaultEndpoint(saved.c_str(), (ERole) x);
++      }
++
++      std::error_code ec;
++      std::filesystem::remove(remote_mic_restore_file(), ec);
++      BOOST_LOG(info) << "Restored the default recording device"sv;
++    }
++
++    std::unique_ptr<::platf::remote_mic_t> remote_mic() override;
++
++    /**
++     * @brief Release one virtual microphone user, restoring the default recording device after the last one.
++     */
++    void release_remote_mic() {
++      std::lock_guard lg {remote_mic_mutex};
++      if (--remote_mic_refs == 0) {
++        restore_remote_mic_default();
++      }
++    }
++
+     /**
+      * @brief Initialize endpoint enumeration and policy control when routing is managed by Sunshine.
+      *
+@@ -1456,8 +1903,199 @@ namespace platf::audio {
+     policy_t policy;  ///< Windows policy configuration interface used to switch default audio devices.
+     audio::device_enum_t device_enum;  ///< Device enumerator used to query and watch audio endpoints.
+     std::string assigned_sink;  ///< Sink assigned while Sunshine captures host audio, captured directly by the microphone.
++
++    std::mutex remote_mic_mutex;  ///< Guards virtual microphone reference counting and default-device state.
++    int remote_mic_refs = 0;  ///< Number of open virtual microphones.
++    bool changed_default_capture = false;  ///< Whether the virtual microphone replaced the default recording device.
++    std::array<std::wstring, ERole_enum_count> saved_default_capture;  ///< Default recording devices to restore, by role.
+   };
+ 
++  /**
++   * @brief WASAPI stream that plays client microphone audio into a virtual cable.
++   */
++  class remote_mic_wasapi_t: public ::platf::remote_mic_t {
++  public:
++    explicit remote_mic_wasapi_t(audio_control_t *control):
++        control {control} {
++    }
++
++    ~remote_mic_wasapi_t() override {
++      if (audio_client && started) {
++        audio_client->Stop();
++      }
++      if (registered) {
++        control->release_remote_mic();
++      }
++    }
++
++    /**
++     * @brief Open a shared-mode playback stream on the virtual cable's playback endpoint.
++     *
++     * @param render_id Playback endpoint ID.
++     * @return 0 on success, -1 on failure.
++     */
++    int init(const std::wstring &render_id) {
++      device_t device;
++      if (auto status = control->device_enum->GetDevice(render_id.c_str(), &device); FAILED(status)) {
++        BOOST_LOG(error) << "Couldn't open virtual microphone device: [0x"sv << util::hex(status).to_string_view() << ']';
++        return -1;
++      }
++
++      if (auto status = device->Activate(IID_IAudioClient, CLSCTX_ALL, nullptr, (void **) &audio_client); FAILED(status)) {
++        BOOST_LOG(error) << "Couldn't activate virtual microphone device: [0x"sv << util::hex(status).to_string_view() << ']';
++        return -1;
++      }
++
++      WAVEFORMATEX waveformat {};
++      waveformat.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
++      waveformat.nChannels = 1;
++      waveformat.nSamplesPerSec = SAMPLE_RATE;
++      waveformat.wBitsPerSample = 32;
++      waveformat.nBlockAlign = sizeof(float);
++      waveformat.nAvgBytesPerSec = SAMPLE_RATE * sizeof(float);
++
++      // Let Windows convert our mono 48 kHz float audio into the device's mix format
++      constexpr REFERENCE_TIME buffer_duration = 2'000'000;  // 200 ms in 100 ns units
++      auto status = audio_client->Initialize(
++        AUDCLNT_SHAREMODE_SHARED,
++        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
++        buffer_duration,
++        0,
++        &waveformat,
++        nullptr
++      );
++      if (FAILED(status)) {
++        BOOST_LOG(error) << "Couldn't initialize virtual microphone stream: [0x"sv << util::hex(status).to_string_view() << ']';
++        return -1;
++      }
++
++      if (FAILED(audio_client->GetBufferSize(&buffer_frames))) {
++        return -1;
++      }
++
++      if (auto status = audio_client->GetService(IID_IAudioRenderClient, (void **) &render_client); FAILED(status)) {
++        BOOST_LOG(error) << "Couldn't get virtual microphone render client: [0x"sv << util::hex(status).to_string_view() << ']';
++        return -1;
++      }
++
++      return 0;
++    }
++
++    int write(const float *samples, int frame_count) override {
++      // Keep enough audio queued to ride out network jitter, but cap the latency
++      constexpr UINT32 jitter_frames = SAMPLE_RATE * 40 / 1000;  // 40 ms
++      constexpr UINT32 max_queued_frames = SAMPLE_RATE * 150 / 1000;  // 150 ms
++
++      UINT32 padding;
++      if (auto status = audio_client->GetCurrentPadding(&padding); FAILED(status)) {
++        BOOST_LOG(warning) << "Virtual microphone GetCurrentPadding() failed: [0x"sv << util::hex(status).to_string_view() << ']';
++        return -1;
++      }
++
++      // Prime (or re-prime after running dry) with silence to absorb jitter
++      if (padding == 0) {
++        if (write_frames(nullptr, jitter_frames) < 0) {
++          return -1;
++        }
++        padding = jitter_frames;
++      }
++
++      if (padding + frame_count > max_queued_frames) {
++        // We're too far behind real time, so drop this packet to catch up
++        return 0;
++      }
++
++      if (write_frames(samples, std::min<UINT32>(frame_count, buffer_frames - padding)) < 0) {
++        return -1;
++      }
++
++      if (!started) {
++        if (auto status = audio_client->Start(); FAILED(status)) {
++          BOOST_LOG(error) << "Couldn't start virtual microphone stream: [0x"sv << util::hex(status).to_string_view() << ']';
++          return -1;
++        }
++        started = true;
++      }
++
++      return 0;
++    }
++
++    co_init_t co_init;  ///< COM initialization for the thread that uses this stream; must outlive the COM pointers below.
++    audio_control_t *control;  ///< Controller that owns default-device state.
++    bool registered = false;  ///< Whether this stream counts towards the controller's reference count.
++    bool started = false;  ///< Whether the WASAPI stream was started.
++    audio_client_t audio_client;  ///< Shared-mode WASAPI client.
++    audio_render_t render_client;  ///< Render client used to queue samples.
++    UINT32 buffer_frames = 0;  ///< WASAPI buffer size in frames.
++
++  private:
++    /**
++     * @brief Copy samples, or silence when `samples` is null, into the WASAPI buffer.
++     *
++     * @param samples Samples to queue, or nullptr for silence.
++     * @param frame_count Number of frames.
++     * @return 0 on success, -1 on failure.
++     */
++    int write_frames(const float *samples, UINT32 frame_count) {
++      if (frame_count == 0) {
++        return 0;
++      }
++
++      BYTE *buffer;
++      if (auto status = render_client->GetBuffer(frame_count, &buffer); FAILED(status)) {
++        BOOST_LOG(warning) << "Virtual microphone GetBuffer() failed: [0x"sv << util::hex(status).to_string_view() << ']';
++        return -1;
++      }
++
++      if (samples) {
++        std::memcpy(buffer, samples, frame_count * sizeof(float));
++      }
++
++      render_client->ReleaseBuffer(frame_count, samples ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
++      return 0;
++    }
++  };
++
++  std::unique_ptr<::platf::remote_mic_t> audio_control_t::remote_mic() {
++    // Construct first so COM is initialized on this thread before we use any interfaces
++    auto mic = std::make_unique<remote_mic_wasapi_t>(this);
++
++    std::lock_guard lg {remote_mic_mutex};
++
++    auto endpoints = find_remote_mic_endpoints();
++    if (!endpoints && config::audio.mic_device.empty() && !config::audio.external_audio && config::audio.install_steam_drivers) {
++      // Try to install Steam's virtual microphone on first use
++      if (install_steam_microphone_driver()) {
++        endpoints = find_remote_mic_endpoints();
++      }
++    }
++
++    if (!endpoints) {
++      return nullptr;
++    }
++
++    // Changing formats would break streams that are already open, so only do it for the first one
++    if (remote_mic_refs == 0) {
++      match_remote_mic_formats(*endpoints);
++    }
++
++    if (mic->init(endpoints->render_id)) {
++      return nullptr;
++    }
++
++    BOOST_LOG(info) << "Playing client microphone into ["sv << utf_utils::to_utf8(endpoints->adapter) << ']';
++    if (endpoints->capture_id.empty()) {
++      BOOST_LOG(warning) << "Couldn't find the recording side of the virtual microphone"sv;
++    }
++
++    if (remote_mic_refs++ == 0) {
++      set_remote_mic_default(endpoints->capture_id);
++    }
++    mic->registered = true;
++
++    return mic;
++  }
++
+ #ifdef SUNSHINE_TESTS
+   namespace tests {
+     /**
+@@ -1598,6 +2236,53 @@ namespace platf::audio {
+       std::vector<float> sample(1);
+       return mic.sample(sample);
+     }
++
++    /**
++     * @brief Convert endpoint format data with the production parser.
++     *
++     * @param format Endpoint format data.
++     * @param size Size of the data in bytes.
++     * @return Extensible format, or `std::nullopt` if the data is too short.
++     */
++    std::optional<WAVEFORMATEXTENSIBLE> endpoint_waveformat(const WAVEFORMATEX *format, std::size_t size) {
++      return to_waveformat_extensible(format, size);
++    }
++
++    /**
++     * @brief Check two formats with the production comparison.
++     *
++     * @param a First format.
++     * @param b Second format.
++     * @return `true` if both formats carry samples identically.
++     */
++    bool same_waveformat_layout(const WAVEFORMATEXTENSIBLE &a, const WAVEFORMATEXTENSIBLE &b) {
++      return same_sample_layout(a, b);
++    }
++
++    /**
++     * @brief List the virtual microphone formats the production code would try.
++     *
++     * @param render Current playback-side format.
++     * @param capture Current recording-side format.
++     * @return Playback and recording format pairs, best first.
++     */
++    std::vector<std::pair<WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE>> virtual_mic_format_pairs(const WAVEFORMATEXTENSIBLE &render, const WAVEFORMATEXTENSIBLE &capture) {
++      std::vector<std::pair<WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE>> result;
++      for (const auto &pair : remote_mic_format_pairs(render, capture)) {
++        result.emplace_back(pair.render, pair.capture);
++      }
++      return result;
++    }
++
++    /**
++     * @brief Describe a format with the production log formatter.
++     *
++     * @param waveformat Format to describe.
++     * @return Short description of the format.
++     */
++    std::string pretty_waveformat(const WAVEFORMATEXTENSIBLE &waveformat) {
++      return waveformat_to_pretty_string(waveformat);
++    }
+   }  // namespace tests
+ #endif
+ }  // namespace platf::audio
+@@ -1644,6 +2329,9 @@ namespace platf {
+     audio::audio_control_t audio_ctrl;
+     if (audio_ctrl.init() == 0) {
+       audio_ctrl.reset_default_device();
++
++      // Restore the default microphone if we exited while a client microphone was active
++      audio_ctrl.restore_remote_mic_default_from_file();
+     }
+ 
+     return co_init;
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index cd2dd9e86de859deb9e4150c54a338f74b4e2ef3..18e0cb846699a20862dc1833b98faf02a582039e 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -876,7 +876,12 @@ namespace rtsp_stream {
+     std::stringstream ss;
+ 
+     // Tell the client about our supported features
+-    ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
++    auto feature_flags = (uint32_t) platf::get_capabilities();
++    if (platf::remote_mic_supported && config::audio.mic_passthrough) {
++      // We can play client microphone audio into a virtual microphone
++      feature_flags |= LI_FF_MICROPHONE_V1;
++    }
++    ss << "a=x-ss-general.featureFlags:" << feature_flags << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
+diff --git a/src/stream.cpp b/src/stream.cpp
+index a222b4045e2efd17950252623c2bc6d5fca03404..ef2a08498f9e05e735a60f043d2151ff2dc5f8a5 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -15,6 +15,7 @@
+ // lib includes
+ #include <boost/endian/arithmetic.hpp>
+ #include <openssl/err.h>
++#include <opus/opus.h>
+ #include <rs.h>
+ 
+ // Keep this separate so clang-format preserves the include order.
+@@ -358,6 +359,10 @@ namespace stream {
+    * @brief Shared queue set used to distribute packet queues to broadcast workers.
+    */
+   using message_queue_queue_t = std::shared_ptr<safe::queue_t<std::tuple<socket_e, av_session_id_t, message_queue_t>>>;
++  /**
++   * @brief Queue of raw microphone packets received for one stream session.
++   */
++  using mic_queue_t = std::shared_ptr<safe::queue_t<std::string>>;
+ 
+   // return bytes written on success
+   // return -1 on error
+@@ -492,6 +497,8 @@ namespace stream {
+     udp::socket audio_sock {io_context};  ///< UDP socket bound for audio packet transmission.
+ 
+     control_server_t control_server;  ///< ENet server for GameStream control packets.
++
++    sync_util::sync_t<std::map<std::string, mic_queue_t, std::less<>>> mic_queues;  ///< Microphone packet queues keyed by session ID (audio ping payload).
+   };
+ 
+   /**
+@@ -506,6 +513,7 @@ namespace stream {
+ 
+     std::jthread audioThread;  ///< Audio thread.
+     std::jthread videoThread;  ///< Video thread.
++    std::jthread micThread;  ///< Microphone passthrough thread, only started when negotiated.
+ 
+     std::chrono::steady_clock::time_point pingTimeout;  ///< Deadline for receiving the next client ping.
+ 
+@@ -544,6 +552,10 @@ namespace stream {
+       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for audio-socket QoS configuration.
+     } audio;  ///< Audio capture configuration for the stream..
+ 
++    struct {
++      crypto::aes_t key;  ///< AES-GCM key used to authenticate and decrypt microphone packets.
++    } mic;  ///< Microphone passthrough state.
++
+     struct {
+       crypto::cipher::gcm_t cipher;  ///< AES-GCM cipher for the encrypted control channel.
+       crypto::aes_t legacy_input_enc_iv;  ///< Input IV used when full control-stream encryption is unavailable.
+@@ -1514,6 +1526,21 @@ namespace stream {
+           return;
+         }
+ 
++        // Microphone packets arrive on the audio socket. They start with a 0xFF byte,
++        // which can't be confused with a ping since ping payloads are printable.
++        if (buf_elem == 1 && bytes > sizeof(SS_MIC_PACKET_HEADER)) {
++          auto mic_header = (const SS_MIC_PACKET_HEADER *) buf[buf_elem].data();
++          if (util::endian::big<std::uint32_t>(mic_header->magic) == SS_MIC_PACKET_MAGIC) {
++            std::string_view session_id {mic_header->sessionId, sizeof(mic_header->sessionId)};
++
++            auto lg = ctx.mic_queues.lock();
++            if (auto it = ctx.mic_queues->find(session_id); it != std::end(*ctx.mic_queues)) {
++              it->second->raise(std::string {buf[buf_elem].data(), bytes});
++            }
++            return;
++          }
++        }
++
+         if (bytes == 4) {
+           // For legacy PING packets, find the matching session by address.
+           auto it = peer_to_session.find(peer.address());
+@@ -1600,6 +1627,48 @@ namespace stream {
+     observer.join();
+     return matched;
+   }
++
++  /**
++   * @brief Exercise production microphone packet routing on a loopback audio socket.
++   * @param packet Raw packet sent to the audio socket.
++   * @param session_id Session ID registered to receive microphone packets.
++   * @return Packet delivered to the registered microphone queue, or `std::nullopt` if none arrived.
++   */
++  std::optional<std::string> test_route_mic_packet(const std::string &packet, const std::string &session_id) {
++    broadcast_ctx_t ctx;
++    const auto loopback = asio::ip::address_v4::loopback();
++    ctx.video_sock.open(udp::v4());
++    ctx.audio_sock.open(udp::v4());
++    ctx.video_sock.bind(udp::endpoint {loopback, 0});
++    ctx.audio_sock.bind(udp::endpoint {loopback, 0});
++    ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(4);
++
++    auto queue = std::make_shared<mic_queue_t::element_type>(4);
++    {
++      auto lg = ctx.mic_queues.lock();
++      ctx.mic_queues->insert_or_assign(session_id, queue);
++    }
++
++    udp::socket sender {ctx.io_context, udp::endpoint {loopback, 0}};
++    sender.send_to(asio::buffer(packet), ctx.audio_sock.local_endpoint());
++
++    auto shutdown = mail::man->event<bool>(mail::broadcast_shutdown);
++    shutdown->reset();
++    auto reset_shutdown = util::fail_guard([&shutdown]() {
++      shutdown->reset();
++    });
++    std::optional<std::string> received;
++    std::jthread observer {[&]() {
++      if (auto delivered = queue->pop(500ms)) {
++        received = std::move(*delivered);
++      }
++      shutdown->raise(true);
++      ctx.io_context.stop();
++    }};
++    recvThread(ctx);
++    observer.join();
++    return received;
++  }
+ #endif
+ 
+   /**
+@@ -2257,6 +2326,186 @@ namespace stream {
+     audio::capture(session->mail, session->config.audio, session);
+   }
+ 
++  namespace mic {
++    constexpr auto MAX_FRAME_SAMPLES = SS_MIC_SAMPLE_RATE / 1000 * 120;  ///< Longest Opus frame (120 ms).
++    constexpr std::uint32_t MAX_CONCEALED_PACKETS = 5;  ///< Longer gaps are treated as a discontinuity rather than concealed.
++
++    /**
++     * @brief Decrypt and validate one microphone packet.
++     *
++     * @param packet Raw packet received on the audio socket.
++     * @param cipher AES-GCM cipher keyed with the session's remote input key.
++     * @param plaintext Receives the decrypted Opus packet.
++     * @param seq Receives the packet sequence number.
++     * @return `true` if the packet is authentic and well formed.
++     */
++    bool decrypt_packet(const std::string &packet, crypto::cipher::gcm_t &cipher, std::vector<std::uint8_t> &plaintext, std::uint32_t &seq) {
++      if (packet.size() <= sizeof(SS_MIC_PACKET_HEADER) || packet.size() > sizeof(SS_MIC_PACKET_HEADER) + SS_MIC_MAX_OPUS_PAYLOAD) {
++        return false;
++      }
++
++      SS_MIC_PACKET_HEADER header;
++      std::memcpy(&header, packet.data(), sizeof(header));
++      if (header.version != SS_MIC_PACKET_VERSION) {
++        return false;
++      }
++
++      // IV: big-endian sequence number, then zeros, then 'C' (client originated) and 'M' (microphone)
++      crypto::aes_t iv(12);
++      std::memcpy(iv.data(), &header.sequenceNumber, sizeof(header.sequenceNumber));
++      iv[10] = 'C';
++      iv[11] = 'M';
++
++      // The tag immediately precedes the ciphertext, which is the layout decrypt() expects
++      constexpr auto tag_offset = offsetof(SS_MIC_PACKET_HEADER, tag);
++      std::string_view tagged_cipher {packet.data() + tag_offset, packet.size() - tag_offset};
++      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
++        return false;
++      }
++
++      seq = util::endian::big<std::uint32_t>(header.sequenceNumber);
++      return !plaintext.empty();
++    }
++  }  // namespace mic
++
++  /**
++   * @brief Receive client microphone packets and play them into the host's virtual microphone.
++   *
++   * @param session Active streaming session that negotiated microphone passthrough.
++   */
++  void micThread(session_t *session) {
++    platf::set_thread_name("session::mic");
++
++    while_starting_do_nothing(session->state);
++
++    auto &ctx = *session->broadcast_ref.get();
++    auto session_id = session->audio.ping_payload;
++    auto queue = std::make_shared<mic_queue_t::element_type>(32);
++    {
++      auto lg = ctx.mic_queues.lock();
++      ctx.mic_queues->insert_or_assign(session_id, queue);
++    }
++    auto unregister = util::fail_guard([&]() {
++      queue->stop();
++
++      auto lg = ctx.mic_queues.lock();
++      if (auto it = ctx.mic_queues->find(session_id); it != std::end(*ctx.mic_queues) && it->second == queue) {
++        ctx.mic_queues->erase(it);
++      }
++    });
++
++    int opus_error;
++    std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder {
++      opus_decoder_create(SS_MIC_SAMPLE_RATE, SS_MIC_CHANNELS, &opus_error),
++      &opus_decoder_destroy
++    };
++    if (!decoder) {
++      BOOST_LOG(error) << "Microphone: couldn't create Opus decoder: "sv << opus_strerror(opus_error);
++      return;
++    }
++
++    crypto::cipher::gcm_t cipher {session->mic.key, false};
++
++    // The audio context must outlive the virtual microphone, so it's declared first
++    audio::audio_ctx_ref_t audio_ctx;
++    std::unique_ptr<platf::remote_mic_t> sink;
++    auto next_open_attempt = std::chrono::steady_clock::now();
++
++    auto open_sink = [&]() {
++      if (std::chrono::steady_clock::now() < next_open_attempt) {
++        return;
++      }
++
++      if (!audio_ctx) {
++        audio_ctx = audio::get_audio_ctx_ref();
++      }
++      if (audio_ctx && audio_ctx->control) {
++        sink = audio_ctx->control->remote_mic();
++      }
++
++      if (sink) {
++        BOOST_LOG(info) << "Microphone: client microphone connected to virtual microphone"sv;
++      } else {
++        BOOST_LOG(warning) << "Microphone: no virtual microphone is available. Install Steam or VB-Audio Virtual Cable on Windows."sv;
++        next_open_attempt = std::chrono::steady_clock::now() + 10s;
++      }
++    };
++
++    std::vector<float> pcm(mic::MAX_FRAME_SAMPLES);
++    auto play = [&](int samples) {
++      if (samples <= 0) {
++        return;
++      }
++      if (!sink) {
++        open_sink();
++        if (!sink) {
++          return;
++        }
++      }
++      if (sink->write(pcm.data(), samples) < 0) {
++        BOOST_LOG(warning) << "Microphone: virtual microphone failed, reopening it"sv;
++        sink.reset();
++        next_open_attempt = std::chrono::steady_clock::now() + 1s;
++      }
++    };
++
++    // Open the virtual microphone up front so it becomes the default recording
++    // device before applications start looking for a microphone.
++    open_sink();
++
++    BOOST_LOG(info) << "Microphone: passthrough active"sv;
++
++    std::vector<std::uint8_t> opus_packet;
++    std::optional<std::uint32_t> last_seq;
++    int last_frame_samples = SS_MIC_SAMPLE_RATE / 50;
++    std::uint64_t rejected_packets = 0;
++
++    while (!session->shutdown_event->peek()) {
++      auto packet = queue->pop(100ms);
++      if (!packet) {
++        continue;
++      }
++
++      std::uint32_t seq;
++      if (!mic::decrypt_packet(*packet, cipher, opus_packet, seq)) {
++        if (rejected_packets++ % 100 == 0) {
++          BOOST_LOG(warning) << "Microphone: rejected invalid packet"sv;
++        }
++        continue;
++      }
++
++      // Drop duplicate, reordered, and replayed packets. Late voice packets are useless anyway.
++      std::uint32_t lost = 0;
++      if (last_seq) {
++        auto delta = static_cast<std::int32_t>(seq - *last_seq);
++        if (delta <= 0) {
++          continue;
++        }
++        lost = static_cast<std::uint32_t>(delta) - 1;
++      }
++      last_seq = seq;
++
++      auto frame_samples = opus_packet_get_nb_samples(opus_packet.data(), (opus_int32) opus_packet.size(), SS_MIC_SAMPLE_RATE);
++      if (frame_samples <= 0 || frame_samples > mic::MAX_FRAME_SAMPLES) {
++        continue;
++      }
++
++      // Conceal short gaps: packet loss concealment for all but the last lost
++      // packet, which can be recovered from this packet's in-band FEC data.
++      if (lost > 0 && lost <= mic::MAX_CONCEALED_PACKETS) {
++        for (std::uint32_t i = 1; i < lost; ++i) {
++          play(opus_decode_float(decoder.get(), nullptr, 0, pcm.data(), last_frame_samples, 0));
++        }
++        play(opus_decode_float(decoder.get(), opus_packet.data(), (opus_int32) opus_packet.size(), pcm.data(), frame_samples, 1));
++      }
++
++      play(opus_decode_float(decoder.get(), opus_packet.data(), (opus_int32) opus_packet.size(), pcm.data(), (int) pcm.size(), 0));
++      last_frame_samples = frame_samples;
++    }
++
++    BOOST_LOG(info) << "Microphone: passthrough stopped"sv;
++  }
++
+   namespace session {
+     std::atomic_uint running_sessions;  ///< Running sessions.
+ 
+@@ -2310,6 +2559,10 @@ namespace stream {
+       session.videoThread.join();
+       BOOST_LOG(debug) << "Waiting for audio to end..."sv;
+       session.audioThread.join();
++      if (session.micThread.joinable()) {
++        BOOST_LOG(debug) << "Waiting for microphone to end..."sv;
++        session.micThread.join();
++      }
+       BOOST_LOG(debug) << "Waiting for control to end..."sv;
+       session.controlEnd.view();
+       // Reset input on session stop to avoid stuck repeated keys
+@@ -2371,6 +2624,12 @@ namespace stream {
+       session.audioThread = std::jthread {audioThread, &session};
+       session.videoThread = std::jthread {videoThread, &session};
+ 
++      // Microphone packets are routed by session ID, so they require ML_FF_SESSION_ID_V1
++      constexpr auto mic_flags = ML_FF_MICROPHONE_V1 | ML_FF_SESSION_ID_V1;
++      if (platf::remote_mic_supported && config::audio.mic_passthrough && (session.config.mlFeatureFlags & mic_flags) == mic_flags) {
++        session.micThread = std::jthread {micThread, &session};
++      }
++
+       session.state.store(state_e::RUNNING, std::memory_order_relaxed);
+ 
+       // If this is the first session, invoke the platform callbacks
+@@ -2449,6 +2708,7 @@ namespace stream {
+       };
+ 
+       session->audio.ping_payload = launch_session.av_ping_payload;
++      session->mic.key = launch_session.gcm_key;
+       session->audio.avRiKeyId = util::endian::big(*(std::uint32_t *) launch_session.iv.data());
+       session->audio.sequenceNumber = 0;
+       session->audio.timestamp = 0;
+diff --git a/src_assets/common/assets/web/configs/config_tabs.json b/src_assets/common/assets/web/configs/config_tabs.json
+index 5a6154154f0f9546dca7ee18e5731963857ec1c2..1a9720f237095ae04428f9194fec44ae27d12fb8 100644
+--- a/src_assets/common/assets/web/configs/config_tabs.json
++++ b/src_assets/common/assets/web/configs/config_tabs.json
+@@ -43,6 +43,9 @@
+       "stream_audio": "enabled",
+       "install_steam_audio_drivers": "enabled",
+       "external_audio": "disabled",
++      "mic_passthrough": "enabled",
++      "mic_device": "",
++      "mic_set_default": "enabled",
+       "adapter_name": "",
+       "output_name": "",
+       "dd_configuration_option": "disabled",
+diff --git a/src_assets/common/assets/web/configs/tabs/AudioVideo.vue b/src_assets/common/assets/web/configs/tabs/AudioVideo.vue
+index 0d70a736bc39a48993928a8c9090535dba50f201..cf6e6fafd16cbfaa4e7188a3e6ef01915d56dfac 100644
+--- a/src_assets/common/assets/web/configs/tabs/AudioVideo.vue
++++ b/src_assets/common/assets/web/configs/tabs/AudioVideo.vue
+@@ -87,6 +87,51 @@ const config = ref(props.config)
+       </template>
+     </PlatformLayout>
+ 
++    <PlatformLayout :platform="platform">
++      <template #windows>
++        <!-- Microphone Passthrough -->
++        <Checkbox class="mb-3"
++                  id="mic_passthrough"
++                  locale-prefix="config"
++                  v-model="config.mic_passthrough"
++                  default="true"
++        ></Checkbox>
++
++        <!-- Virtual Microphone Device -->
++        <div class="mb-3">
++          <label for="mic_device" class="form-label">{{ $t('config.mic_device') }}</label>
++          <input type="text" class="form-control" id="mic_device" :placeholder="$t('config.mic_device_placeholder')"
++                 v-model="config.mic_device" />
++          <div class="form-text">{{ $t('config.mic_device_desc') }}</div>
++        </div>
++
++        <!-- Use Client Microphone as Default -->
++        <Checkbox class="mb-3"
++                  id="mic_set_default"
++                  locale-prefix="config"
++                  v-model="config.mic_set_default"
++                  default="true"
++        ></Checkbox>
++      </template>
++      <template #linux>
++        <!-- Microphone Passthrough -->
++        <Checkbox class="mb-3"
++                  id="mic_passthrough"
++                  locale-prefix="config"
++                  v-model="config.mic_passthrough"
++                  default="true"
++        ></Checkbox>
++
++        <!-- Use Client Microphone as Default -->
++        <Checkbox class="mb-3"
++                  id="mic_set_default"
++                  locale-prefix="config"
++                  v-model="config.mic_set_default"
++                  default="true"
++        ></Checkbox>
++      </template>
++    </PlatformLayout>
++
+     <AdapterNameSelector
+         :platform="platform"
+         :config="config"
+diff --git a/src_assets/common/assets/web/public/assets/locale/en.json b/src_assets/common/assets/web/public/assets/locale/en.json
+index b914ed17db2510baaa9589b2a3b9f4f5141c348f..fff5df07a5c604fbe3ffe0798f6faa2ceaa6c158 100644
+--- a/src_assets/common/assets/web/public/assets/locale/en.json
++++ b/src_assets/common/assets/web/public/assets/locale/en.json
+@@ -324,6 +324,13 @@
+     "max_bitrate_desc": "The maximum bitrate (in Kbps) that Sunshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.",
+     "max_stream_resolution": "Maximum Stream Resolution",
+     "max_stream_resolution_desc": "The maximum resolution (formatted as WIDTHxHEIGHT, e.g. 2560x1440) that Sunshine will stream at. Larger client requests are downscaled, preserving aspect ratio. Lowering this reduces encoding latency on hosts where the encoder cannot keep up with the requested resolution. If empty, the resolution requested by Moonlight is used.",
++    "mic_device": "Virtual Microphone Device",
++    "mic_device_desc": "The playback side of the virtual microphone that client audio is played into (for example \"CABLE Input\"). If unset, the Steam Streaming Microphone or VB-Audio Virtual Cable is chosen automatically.",
++    "mic_device_placeholder": "Steam Streaming Microphone",
++    "mic_passthrough": "Microphone Passthrough",
++    "mic_passthrough_desc": "Lets supported Moonlight clients stream their microphone to this PC, where it appears as a microphone that games and voice chat apps can use. On Windows, this uses the Steam Streaming Microphone or VB-Audio Virtual Cable. On Linux, a \"Sunshine Microphone\" source is created.",
++    "mic_set_default": "Use Client Microphone as Default",
++    "mic_set_default_desc": "Makes the virtual microphone the default recording device while a client streams its microphone, then restores the previous default.",
+     "minimum_fps_target": "Minimum FPS Target",
+     "minimum_fps_target_desc": "The lowest effective FPS a stream can reach. A value of 0 is treated as roughly half of the stream's FPS. A setting of 20 is recommended if you stream 24 or 30fps content.",
+     "min_log_level": "Log Level",
+diff --git a/tests/unit/platform/windows/test_audio.cpp b/tests/unit/platform/windows/test_audio.cpp
+index 192db905170ce61a4042afb55237258b1e6826de..6f43b211484a21efa6ee596643fa483615e19c2e 100644
+--- a/tests/unit/platform/windows/test_audio.cpp
++++ b/tests/unit/platform/windows/test_audio.cpp
+@@ -8,12 +8,17 @@
+ 
+ #ifdef _WIN32
+   // standard includes
++  #include <algorithm>
+   #include <array>
+   #include <cstdlib>
+   #include <cstring>
+   #include <functional>
++  #include <optional>
++  #include <string>
+   #include <tuple>
+   #include <type_traits>
++  #include <utility>
++  #include <vector>
+ 
+   // platform includes
+   #include <mmdeviceapi.h>
+@@ -33,6 +38,10 @@ namespace platf::audio::tests {
+   bool microphone_available(const std::string &assigned_sink, const std::string &configured_sink, IMMDeviceEnumerator *device_enum);
+   bool capture_follows_default_device(IMMDeviceEnumerator *device_enum, IMMDevice *capture_device);
+   capture_e simulate_default_device_change(bool follows_default_device, bool install_callback, bool render_device_changed, int &callback_count);
++  std::optional<WAVEFORMATEXTENSIBLE> endpoint_waveformat(const WAVEFORMATEX *format, std::size_t size);
++  bool same_waveformat_layout(const WAVEFORMATEXTENSIBLE &a, const WAVEFORMATEXTENSIBLE &b);
++  std::vector<std::pair<WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE>> virtual_mic_format_pairs(const WAVEFORMATEXTENSIBLE &render, const WAVEFORMATEXTENSIBLE &capture);
++  std::string pretty_waveformat(const WAVEFORMATEXTENSIBLE &waveformat);
+ }  // namespace platf::audio::tests
+ 
+ namespace {
+@@ -589,4 +598,137 @@ TEST(WindowsAudioTest, DefaultChangeWithoutCallbackStillReinitializes) {
+   );
+   EXPECT_EQ(callback_count, 0);
+ }
++
++namespace {
++  /**
++   * @brief Build an endpoint format the way Windows reports a plain one.
++   *
++   * @param tag Format tag.
++   * @param channels Channel count.
++   * @param rate Sample rate in Hz.
++   * @param bits Bits per sample.
++   * @return Extensible endpoint format.
++   */
++  WAVEFORMATEXTENSIBLE endpoint_format(WORD tag, WORD channels, DWORD rate, WORD bits) {
++    WAVEFORMATEX format {};
++    format.wFormatTag = tag;
++    format.nChannels = channels;
++    format.nSamplesPerSec = rate;
++    format.wBitsPerSample = bits;
++    format.nBlockAlign = channels * bits / 8;
++    format.nAvgBytesPerSec = rate * format.nBlockAlign;
++    return platf::audio::tests::endpoint_waveformat(&format, sizeof(format)).value();
++  }
++}  // namespace
++
++TEST(WindowsAudioTest, ConvertsEndpointFormatsToExtensible) {
++  const auto mono = endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 1, 44100, 32);
++  EXPECT_EQ(mono.Format.wFormatTag, WAVE_FORMAT_EXTENSIBLE);
++  EXPECT_EQ(mono.Format.cbSize, sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX));
++  EXPECT_EQ(mono.Samples.wValidBitsPerSample, 32);
++  EXPECT_EQ(mono.SubFormat.Data1, WAVE_FORMAT_IEEE_FLOAT);
++  EXPECT_EQ(mono.dwChannelMask, SPEAKER_FRONT_CENTER);
++
++  const auto stereo = endpoint_format(WAVE_FORMAT_PCM, 2, 48000, 16);
++  EXPECT_EQ(stereo.SubFormat.Data1, WAVE_FORMAT_PCM);
++  EXPECT_EQ(stereo.dwChannelMask, static_cast<DWORD>(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
++  EXPECT_EQ(endpoint_format(WAVE_FORMAT_PCM, 6, 48000, 16).dwChannelMask, 0u);
++
++  // Extensible data is copied unchanged
++  auto copied = platf::audio::tests::endpoint_waveformat(&stereo.Format, sizeof(stereo));
++  ASSERT_TRUE(copied.has_value());
++  EXPECT_EQ(std::memcmp(&*copied, &stereo, sizeof(stereo)), 0);
++
++  EXPECT_FALSE(platf::audio::tests::endpoint_waveformat(nullptr, sizeof(WAVEFORMATEX)).has_value());
++  EXPECT_FALSE(platf::audio::tests::endpoint_waveformat(&mono.Format, sizeof(WAVEFORMATEX) - 1).has_value());
++  EXPECT_FALSE(platf::audio::tests::endpoint_waveformat(&stereo.Format, sizeof(WAVEFORMATEX)).has_value());
++}
++
++TEST(WindowsAudioTest, ComparesEndpointSampleLayouts) {
++  const auto base = endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32);
++  EXPECT_TRUE(platf::audio::tests::same_waveformat_layout(base, base));
++  EXPECT_FALSE(platf::audio::tests::same_waveformat_layout(base, endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 1, 48000, 32)));
++  EXPECT_FALSE(platf::audio::tests::same_waveformat_layout(base, endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 2, 44100, 32)));
++  EXPECT_FALSE(platf::audio::tests::same_waveformat_layout(base, endpoint_format(WAVE_FORMAT_PCM, 2, 48000, 24)));
++  EXPECT_FALSE(platf::audio::tests::same_waveformat_layout(base, endpoint_format(WAVE_FORMAT_PCM, 2, 48000, 32)));
++
++  auto padded = endpoint_format(WAVE_FORMAT_PCM, 2, 48000, 32);
++  padded.Samples.wValidBitsPerSample = 24;
++  EXPECT_FALSE(platf::audio::tests::same_waveformat_layout(endpoint_format(WAVE_FORMAT_PCM, 2, 48000, 32), padded));
++}
++
++TEST(WindowsAudioTest, MatchesSteamMicrophoneFormatsAtFortyEightKilohertzMono) {
++  // Steam Streaming Microphone's defaults: stereo 48 kHz playback, mono 44.1 kHz recording
++  const auto render = endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32);
++  const auto capture = endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 1, 44100, 32);
++  const auto pairs = platf::audio::tests::virtual_mic_format_pairs(render, capture);
++
++  const std::array<std::tuple<WORD, DWORD, WORD, DWORD>, 6> expected {
++    std::tuple {1, 48000, 1, 48000},
++    std::tuple {1, 44100, 1, 44100},
++    std::tuple {2, 48000, 2, 48000},
++    std::tuple {2, 44100, 2, 44100},
++    std::tuple {2, 48000, 1, 48000},
++    std::tuple {2, 44100, 1, 44100},
++  };
++  ASSERT_EQ(pairs.size(), expected.size());
++  for (std::size_t i = 0; i < pairs.size(); ++i) {
++    const auto &[render_format, capture_format] = pairs[i];
++    const auto &[render_channels, render_rate, capture_channels, capture_rate] = expected[i];
++    EXPECT_EQ(render_format.Format.nChannels, render_channels);
++    EXPECT_EQ(render_format.Format.nSamplesPerSec, render_rate);
++    EXPECT_EQ(capture_format.Format.nChannels, capture_channels);
++    EXPECT_EQ(capture_format.Format.nSamplesPerSec, capture_rate);
++    for (const auto &format : {render_format, capture_format}) {
++      EXPECT_EQ(format.Format.nBlockAlign, format.Format.nChannels * 4);
++      EXPECT_EQ(format.Format.nAvgBytesPerSec, format.Format.nSamplesPerSec * format.Format.nBlockAlign);
++      EXPECT_EQ(format.SubFormat.Data1, WAVE_FORMAT_IEEE_FLOAT);
++      EXPECT_EQ(format.dwChannelMask, format.Format.nChannels == 1 ? static_cast<DWORD>(SPEAKER_FRONT_CENTER) : static_cast<DWORD>(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
++    }
++  }
++}
++
++TEST(WindowsAudioTest, MatchesVirtualMicrophoneSampleTypesFromEitherSide) {
++  const auto render = endpoint_format(WAVE_FORMAT_PCM, 2, 48000, 24);
++  const auto capture = endpoint_format(WAVE_FORMAT_PCM, 2, 44100, 16);
++  const auto pairs = platf::audio::tests::virtual_mic_format_pairs(render, capture);
++
++  ASSERT_FALSE(pairs.empty());
++  EXPECT_TRUE(platf::audio::tests::same_waveformat_layout(pairs.front().first, pairs.front().second));
++  EXPECT_EQ(pairs.front().first.Format.wBitsPerSample, 24);
++  EXPECT_EQ(pairs.front().first.Format.nSamplesPerSec, 48000u);
++
++  // The recording side's sample type is tried when the playback side's isn't accepted
++  EXPECT_TRUE(std::ranges::any_of(pairs, [](const auto &pair) {
++    return pair.first.Format.wBitsPerSample == 16 && platf::audio::tests::same_waveformat_layout(pair.first, pair.second);
++  }));
++
++  // Last resort: each side keeps its own sample type, and only the rate is matched
++  const auto &[render_format, capture_format] = pairs[pairs.size() - 2];
++  EXPECT_EQ(render_format.Format.wBitsPerSample, 24);
++  EXPECT_EQ(capture_format.Format.wBitsPerSample, 16);
++  EXPECT_EQ(render_format.Format.nSamplesPerSec, 48000u);
++  EXPECT_EQ(capture_format.Format.nSamplesPerSec, 48000u);
++}
++
++TEST(WindowsAudioTest, KeepsSurroundLayoutsOutOfMatchedMicrophoneFormats) {
++  auto render = endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 8, 48000, 32);
++  render.dwChannelMask = 0x63f;
++  const auto capture = endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 32);
++  const auto pairs = platf::audio::tests::virtual_mic_format_pairs(render, capture);
++
++  ASSERT_FALSE(pairs.empty());
++  for (std::size_t i = 0; i + 1 < pairs.size(); ++i) {
++    EXPECT_LE(pairs[i].first.Format.nChannels, 2);
++  }
++
++  // Matching only the rate keeps the playback side's own layout
++  EXPECT_EQ(pairs.back().first.Format.nChannels, 8);
++  EXPECT_EQ(pairs.back().first.dwChannelMask, 0x63fu);
++  EXPECT_EQ(pairs.back().second.Format.nChannels, 2);
++}
++
++TEST(WindowsAudioTest, DescribesMonoFormats) {
++  EXPECT_EQ(platf::audio::tests::pretty_waveformat(endpoint_format(WAVE_FORMAT_IEEE_FLOAT, 1, 48000, 32)), "F32 48000 1.0");
++}
+ #endif
+diff --git a/tests/unit/test_stream_mic.cpp b/tests/unit/test_stream_mic.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..df2d2035091bdbc33725688cc94e8832b298ed3b
+--- /dev/null
++++ b/tests/unit/test_stream_mic.cpp
+@@ -0,0 +1,133 @@
++/**
++ * @file tests/unit/test_stream_mic.cpp
++ * @brief Test microphone passthrough packet handling in src/stream.*
++ */
++
++// test includes
++#include "../tests_common.h"
++
++// standard includes
++#include <cstdint>
++#include <cstring>
++#include <optional>
++#include <string>
++#include <vector>
++
++// local includes
++#include <src/compat/moonlight.h>
++#include <src/crypto.h>
++#include <src/utility.h>
++
++namespace stream {
++  std::optional<std::string> test_route_mic_packet(const std::string &packet, const std::string &session_id);
++
++  namespace mic {
++    bool decrypt_packet(const std::string &packet, crypto::cipher::gcm_t &cipher, std::vector<std::uint8_t> &plaintext, std::uint32_t &seq);
++  }  // namespace mic
++}  // namespace stream
++
++namespace {
++  const crypto::aes_t test_key(16, 0x42);  ///< Remote input key shared by the test client and host.
++  const std::string test_session_id = "0123456789abcdef";  ///< Audio ping payload identifying the test session.
++
++  /**
++   * @brief Build a microphone packet the same way moonlight-common-c does.
++   *
++   * @param opus Opus payload to encrypt.
++   * @param seq Packet sequence number.
++   * @param key AES-GCM key.
++   * @return Serialized packet.
++   */
++  std::string make_mic_packet(const std::string &opus, std::uint32_t seq, const crypto::aes_t &key = test_key) {
++    SS_MIC_PACKET_HEADER header {};
++    header.magic = util::endian::big<std::uint32_t>(SS_MIC_PACKET_MAGIC);
++    header.version = SS_MIC_PACKET_VERSION;
++    std::memcpy(header.sessionId, test_session_id.data(), sizeof(header.sessionId));
++    header.sequenceNumber = util::endian::big<std::uint32_t>(seq);
++
++    crypto::aes_t iv(12);
++    std::memcpy(iv.data(), &header.sequenceNumber, sizeof(header.sequenceNumber));
++    iv[10] = 'C';
++    iv[11] = 'M';
++
++    std::vector<std::uint8_t> ciphertext(opus.size());
++    crypto::cipher::gcm_t cipher {key, false};
++    auto bytes = cipher.encrypt(opus, header.tag, ciphertext.data(), &iv);
++    EXPECT_EQ(bytes, static_cast<int>(opus.size()));
++
++    std::string packet {reinterpret_cast<const char *>(&header), sizeof(header)};
++    packet.append(reinterpret_cast<const char *>(ciphertext.data()), ciphertext.size());
++    return packet;
++  }
++}  // namespace
++
++TEST(StreamMicTests, DecryptsAuthenticPacket) {
++  crypto::cipher::gcm_t cipher {test_key, false};
++  std::vector<std::uint8_t> plaintext;
++  std::uint32_t seq = 0;
++
++  ASSERT_TRUE(stream::mic::decrypt_packet(make_mic_packet("opus-frame", 0x01020304), cipher, plaintext, seq));
++  EXPECT_EQ(std::string(plaintext.begin(), plaintext.end()), "opus-frame");
++  EXPECT_EQ(seq, 0x01020304u);
++}
++
++TEST(StreamMicTests, RejectsTamperedPacket) {
++  crypto::cipher::gcm_t cipher {test_key, false};
++  std::vector<std::uint8_t> plaintext;
++  std::uint32_t seq = 0;
++
++  auto packet = make_mic_packet("opus-frame", 7);
++  packet.back() ^= 0x01;
++  EXPECT_FALSE(stream::mic::decrypt_packet(packet, cipher, plaintext, seq));
++}
++
++TEST(StreamMicTests, RejectsTamperedSequenceNumber) {
++  crypto::cipher::gcm_t cipher {test_key, false};
++  std::vector<std::uint8_t> plaintext;
++  std::uint32_t seq = 0;
++
++  // The sequence number is part of the IV, so changing it must break authentication
++  auto packet = make_mic_packet("opus-frame", 7);
++  packet[offsetof(SS_MIC_PACKET_HEADER, sequenceNumber) + 3] ^= 0x01;
++  EXPECT_FALSE(stream::mic::decrypt_packet(packet, cipher, plaintext, seq));
++}
++
++TEST(StreamMicTests, RejectsPacketFromAnotherKey) {
++  crypto::cipher::gcm_t cipher {test_key, false};
++  std::vector<std::uint8_t> plaintext;
++  std::uint32_t seq = 0;
++
++  EXPECT_FALSE(stream::mic::decrypt_packet(make_mic_packet("opus-frame", 1, crypto::aes_t(16, 0x24)), cipher, plaintext, seq));
++}
++
++TEST(StreamMicTests, RejectsUnknownVersion) {
++  crypto::cipher::gcm_t cipher {test_key, false};
++  std::vector<std::uint8_t> plaintext;
++  std::uint32_t seq = 0;
++
++  auto packet = make_mic_packet("opus-frame", 1);
++  packet[offsetof(SS_MIC_PACKET_HEADER, version)] = SS_MIC_PACKET_VERSION + 1;
++  EXPECT_FALSE(stream::mic::decrypt_packet(packet, cipher, plaintext, seq));
++}
++
++TEST(StreamMicTests, RejectsTruncatedAndOversizedPackets) {
++  crypto::cipher::gcm_t cipher {test_key, false};
++  std::vector<std::uint8_t> plaintext;
++  std::uint32_t seq = 0;
++
++  auto packet = make_mic_packet("x", 1);
++  EXPECT_FALSE(stream::mic::decrypt_packet(packet.substr(0, sizeof(SS_MIC_PACKET_HEADER)), cipher, plaintext, seq));
++  EXPECT_FALSE(stream::mic::decrypt_packet(make_mic_packet(std::string(SS_MIC_MAX_OPUS_PAYLOAD + 1, 'x'), 1), cipher, plaintext, seq));
++}
++
++TEST(StreamMicTests, RoutesPacketToRegisteredSession) {
++  auto packet = make_mic_packet("opus-frame", 1);
++  auto delivered = stream::test_route_mic_packet(packet, test_session_id);
++  ASSERT_TRUE(delivered.has_value());
++  EXPECT_EQ(*delivered, packet);
++}
++
++TEST(StreamMicTests, DropsPacketForUnknownSession) {
++  auto packet = make_mic_packet("opus-frame", 1);
++  EXPECT_FALSE(stream::test_route_mic_packet(packet, "fedcba9876543210").has_value());
++}
+diff --git a/tests/web/ExternalAudio.test.js b/tests/web/ExternalAudio.test.js
+index b921818dce98f1b331a091009947877b6261204e..f43f46f8fcaad1d266143554ddf1c5ff393ccad5 100644
+--- a/tests/web/ExternalAudio.test.js
++++ b/tests/web/ExternalAudio.test.js
+@@ -42,6 +42,9 @@ describe('externally managed audio configuration', () => {
+       'install_steam_audio_drivers',
+       'stream_audio',
+       'external_audio',
++      'mic_passthrough',
++      'mic_device',
++      'mic_set_default',
+     ])
+     expect(config.external_audio).toBe('disabled')
+     expect(wrapper.get('#external_audio').element.checked).toBe(false)
+@@ -59,6 +62,25 @@ describe('externally managed audio configuration', () => {
+     wrapper.unmount()
+   })
+ 
++  it('shows microphone passthrough options on Windows and Linux only', () => {
++    const windows = mountAudioVideo('windows')
++    expect(windows.config.mic_passthrough).toBe('enabled')
++    expect(windows.config.mic_set_default).toBe('enabled')
++    expect(windows.config.mic_device).toBe('')
++    expect(windows.wrapper.get('#mic_passthrough').element.checked).toBe(true)
++    windows.wrapper.unmount()
++
++    const linux = mountAudioVideo('linux')
++    expect(linux.wrapper.find('#mic_passthrough').exists()).toBe(true)
++    expect(linux.wrapper.find('#mic_set_default').exists()).toBe(true)
++    expect(linux.wrapper.find('#mic_device').exists()).toBe(false)
++    linux.wrapper.unmount()
++
++    const macos = mountAudioVideo('macos')
++    expect(macos.wrapper.find('#mic_passthrough').exists()).toBe(false)
++    macos.wrapper.unmount()
++  })
++
+   it('provides the standard documentation table and a working configuration shortcut', () => {
+     const section = configDocumentation.split('### external_audio\n')[1].split('\n### ')[0]
+     // Doxygen emits configuration headings as h2 and gives tables this class.

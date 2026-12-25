@@ -1,0 +1,151 @@
+name: Sunshine (this PC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - versions.env
+      - apply-patch.sh
+      - patches/sunshine-*.patch
+      - .github/workflows/sunshine.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sunshine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: src
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Read pinned versions
+        id: pins
+        shell: bash
+        working-directory: .
+        run: |
+          grep -E '^[A-Z_]+=[0-9a-f]{40}$' versions.env >> "$GITHUB_OUTPUT"
+          echo "version=$(date -u +%Y.%-m%d).$((10#$(date -u +%H%M%S)))" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout official Sunshine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: LizardByte/Sunshine
+          ref: ${{ steps.pins.outputs.SUNSHINE_COMMIT }}
+          path: src
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Apply reviewed microphone changes
+        shell: bash
+        working-directory: .
+        run: ./apply-patch.sh src patches/sunshine-mic.patch
+
+      # The steps below follow Sunshine's own .github/workflows/ci-windows.yml
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
+        with:
+          msystem: ucrt64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-doxygen
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-graphviz
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-nsis
+
+      - name: Set up .NET  # needed for the installer
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: '11.x'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 'lts/*'
+          package-manager-cache: false
+
+      - name: Save Node.js path
+        shell: pwsh
+        run: |
+          $dir = Split-Path -Path (Get-Command node).Source -Parent
+          echo "NODEJS_PATH=$dir" >> $env:GITHUB_ENV
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: false
+
+      - name: Install Python build tools
+        env:
+          MSYS2_PATH_TYPE: inherit
+          UV_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --no-python-downloads --no-install-project
+
+      - name: Build
+        env:
+          BRANCH: lan-remote
+          BUILD_VERSION: ${{ steps.pins.outputs.version }}
+          COMMIT: ${{ steps.pins.outputs.SUNSHINE_COMMIT }}
+        run: |
+          export PATH="$PATH:$(cygpath "$NODEJS_PATH")"
+          cmake -B build -G Ninja -S . \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSUNSHINE_ASSETS_DIR=assets \
+            -DSUNSHINE_PUBLISHER_NAME="lan-remote personal build" \
+            -DSUNSHINE_PUBLISHER_WEBSITE="" \
+            -DSUNSHINE_PUBLISHER_ISSUE_URL=""
+          ninja -C build
+
+      - name: Run microphone and audio tests
+        working-directory: src/build/tests
+        run: ./test_sunshine.exe --gtest_filter='StreamMicTests.*:WindowsAudioTest.*'
+
+      - name: Package
+        run: |
+          mkdir -p ../out
+          cd build
+          cpack -G WIX
+          cpack -G ZIP
+          mv cpack_artifacts/Sunshine.msi ../../out/Sunshine-mic-installer.msi
+          mv cpack_artifacts/Sunshine.zip ../../out/Sunshine-mic-portable.zip
+          cd ../../out && sha256sum * | tee SHA256SUMS.txt
+
+      - name: Show installer log on failure
+        if: failure()
+        run: cat build/cpack_artifacts/_CPack_Packages/win64/WIX/wix.log || true
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: Sunshine-mic
+          path: out/
+          if-no-files-found: error
