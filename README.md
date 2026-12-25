@@ -13,7 +13,7 @@ It builds two programs from their official source code, with a small reviewed se
 
 - `versions.env`: the exact official commits we build from.
 - `patches/`: everything we add on top. These came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
-- `.github/workflows/`: builds both programs on GitHub's Windows machines. Download the results from the Actions tab.
+- `.github/workflows/`: builds both programs on GitHub's Windows machines. Builds that pass are collected on the Releases page.
 
 ## Updating
 

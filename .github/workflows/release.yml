@@ -1,0 +1,45 @@
+name: Publish downloads
+
+# Collects finished builds from the two build workflows into one private release.
+on:
+  workflow_dispatch:
+    inputs:
+      sunshine_run:
+        description: Run ID of a successful Sunshine build
+        required: true
+      moonlight_run:
+        description: Run ID of a successful Moonlight build
+        required: true
+      tag:
+        description: Release name, for example build-1
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SUNSHINE_RUN: ${{ inputs.sunshine_run }}
+      MOONLIGHT_RUN: ${{ inputs.moonlight_run }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Collect builds
+        run: |
+          gh run download "$SUNSHINE_RUN" -n Sunshine-mic -D sunshine
+          gh run download "$MOONLIGHT_RUN" -n Moonlight-mic -D moonlight
+          (cd sunshine && sha256sum -c SHA256SUMS.txt)
+          (cd moonlight && sha256sum -c SHA256SUMS.txt)
+          mkdir out
+          mv sunshine/Sunshine-* moonlight/Moonlight-* out/
+          (cd out && sha256sum -- * | tee SHA256SUMS.txt)
+
+      - name: Create release
+        run: |
+          gh release create "$TAG" out/* --title "$TAG" \
+            --notes "Install Sunshine-mic-installer.msi on the PC being controlled. Unzip Moonlight-mic-portable.zip on the PC you sit at. Built from Sunshine run $SUNSHINE_RUN and Moonlight run $MOONLIGHT_RUN."
