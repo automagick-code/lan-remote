@@ -16,31 +16,139 @@ defaults:
 jobs:
   headless:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Before
+      - name: Accept the VB-Audio driver prompt in advance (a person clicks Install instead)
         run: |
-          Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200
-      - name: Install
-        run: ./headless.ps1 -Unattended
-      - name: Pull the monitor, plug it back in
+          $url = [regex]::Match((Get-Content install.ps1 -Raw), "https://download\.vb-audio\.com/\S+?\.zip").Value
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest $url -OutFile cable.zip -UseBasicParsing
+          "SHA256 $((Get-FileHash cable.zip).Hash)"
+          Expand-Archive cable.zip cable
+          Get-ChildItem cable
+          $sig = Get-AuthenticodeSignature cable\VBCABLE_Setup_x64.exe
+          "$($sig.Status) $($sig.SignerCertificate.Subject)"
+          $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+          $store.Open('ReadWrite')
+          Get-ChildItem cable\*.cat | ForEach-Object { $c = (Get-AuthenticodeSignature $_.FullName).SignerCertificate; if ($c) { "$($_.Name): $($c.Subject)"; $store.Add($c) } }
+          $store.Close()
+      - name: Install Sunshine and Moonlight, and connect this PC to itself
+        timeout-minutes: 12
         run: |
+          ./install.ps1 -Role Host -Unattended
+          # Plays the person who types the PIN into Sunshine's page
+          $person = Start-Job {
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep 1
+              $cmd = (Get-CimInstance Win32_Process -Filter "Name='Moonlight.exe'").CommandLine
+              $waiting = (curl.exe -sk https://localhost:47990/api/pin | Out-String)
+              if ("$cmd" -match '--pin (\d{4})') {
+                $pin = $Matches[1]
+                if ($waiting -match '"id":\s*"([0-9a-f]+)"') {
+                  @{ pairing_id = $Matches[1]; pin = $pin; name = 'test' } | ConvertTo-Json -Compress | Set-Content "$env:TEMP\pin.json" -Encoding Ascii
+                  return (curl.exe -sk -H 'Content-Type: application/json' --data "@$env:TEMP\pin.json" https://localhost:47990/api/pin)
+                }
+              }
+            }
+            "nothing was waiting: $waiting"
+          }
+          ./install.ps1 -Role Client -HostName $env:COMPUTERNAME
+          Receive-Job $person -Wait
+          Start-Sleep 5
+          Get-Process Moonlight -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: Write the test helpers
+        run: |
+          @'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type -Namespace T -Name Win -MemberDefinition @"
+            public struct Rect { public int L, T, R, B; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int cx, int cy, bool paint);
+            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+          "@
+          $null = [T.Win]::SetProcessDPIAware()
+          $log = "$env:ProgramFiles\Sunshine\config\sunshine.log"
           function Screens { ([LanRemote.Screens]::Active() | ForEach-Object Name) -join ', ' }
-          ./headless.ps1 -Unattended
-          Get-PnpDevice -Class Display, Monitor | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200
-          "with monitor: $(Screens)"
-          $real = Get-PnpDevice -Class Display -Status OK | Where-Object { $_.HardwareID -notcontains 'Root\MttVDD' }
-          $real.InstanceId | ForEach-Object { pnputil /disable-device $_ }
-          Start-Sleep 5
-          "without: $(Screens)"
-          Add-Type -AssemblyName System.Windows.Forms
-          [Windows.Forms.Screen]::AllScreens | Format-List DeviceName, Bounds, Primary
-          $real.InstanceId | ForEach-Object { pnputil /enable-device $_ }
-          Start-Sleep 5
-          "back: $(Screens)"
-      - name: Remove
+          function Connect {
+            Get-Process Moonlight -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 3
+            Start-Process "$([Environment]::GetFolderPath('Desktop'))\Control $env:COMPUTERNAME.lnk"
+            Start-Sleep 20
+          }
+          # Is the stream alive, and does the mouse still control the PC through the window?
+          function Test-Stream($name) {
+            $m = Get-Process Moonlight -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
+            if (-not $m) { throw "${name}: Moonlight has no window" }
+            $s = [Windows.Forms.SystemInformation]::PrimaryMonitorSize
+            # The window covers the top left part, so the stream maps its positions to ones further right and down
+            $w = [int]($s.Width * 0.6); $h = [int]($s.Height * 0.6)
+            $null = [T.Win]::MoveWindow($m.MainWindowHandle, 0, 0, $w, $h, $true)
+            $null = [T.Win]::SetForegroundWindow($m.MainWindowHandle)
+            Start-Sleep 2
+            $null = [T.Win]::SetCursorPos($w / 2, $h / 2)
+            [T.Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [T.Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep 2
+            $x = [int]($w / 2) - 20; $y = [int]($h / 2)
+            $null = [T.Win]::SetCursorPos($x, $y)
+            [T.Win]::mouse_event(1, 1, 1, 0, [UIntPtr]::Zero)
+            Start-Sleep 3
+            $p = [Windows.Forms.Cursor]::Position
+            # CopyFromScreen leaves out the real pointer, so a pointer in this picture came through the stream
+            $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+            [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+            New-Item -ItemType Directory -Force shots | Out-Null
+            $b.Save("$PWD\shots\$name.png")
+            "${name}: screens in use: $(Screens); size $($s.Width)x$($s.Height); mouse put at $x,$y, stream moved it to $($p.X),$($p.Y)"
+            Get-Content $log -Tail 400 | Select-String 'Capture size|Desktop resolution|Device Name|Output Name|Reinit|error|fatal|Couldn|CLIENT' | Select-Object -Last 14 | ForEach-Object { "    $($_.Line)" }
+            if ([Math]::Abs($p.X - $x) + [Math]::Abs($p.Y - $y) -lt 40) { "PROBLEM ${name}: the mouse did not move the PC's pointer" }
+          }
+          function Real { Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -notcontains 'Root\MttVDD' } }
+          function Unplug { Real | ForEach-Object { $null = pnputil /disable-device $_.InstanceId } }
+          function Plug { Real | ForEach-Object { $null = pnputil /enable-device $_.InstanceId } }
+          '@ | Set-Content helpers.ps1
+      - name: Headless setup, with a monitor
         run: |
+          ./headless.ps1 -Unattended
+          . ./helpers.ps1
+          Connect
+          Test-Stream 'with-monitor'
+          if ((Screens) -match 'virtual') { throw 'The virtual screen is on beside the monitor' }
+          "Pulling the monitor while connected"
+          Unplug
+          Start-Sleep 12
+          Test-Stream 'pulled-while-connected'
+          if ((Screens) -ne 'virtual screen') { throw 'No fallback to the virtual screen' }
+          "Reconnecting with no monitor"
+          Connect
+          Test-Stream 'reconnected-without-monitor'
+          "Starting Sunshine with no monitor"
+          Get-Process Moonlight | Stop-Process -Force
+          Restart-Service SunshineService -Force
+          Start-Sleep 10
+          Connect
+          Test-Stream 'started-without-monitor'
+          "Plugging the monitor back in while connected"
+          Plug
+          Start-Sleep 12
+          Test-Stream 'plugged-back'
+          if ((Screens) -match 'virtual') { throw 'The virtual screen is on beside the monitor' }
+      - name: Set up a second time, then remove
+        run: |
+          ./headless.ps1 -Unattended
+          . ./helpers.ps1
           ./headless.ps1 -Action Remove -Unattended
-          Get-PnpDevice -Class Display, Monitor | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200
-          "publisher left behind: " + @(Get-ChildItem Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -match SignPath).Count
+          "after removal: $(Screens)"
+          if (Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }) { throw 'Device left behind' }
+          if (pnputil /enum-drivers | Select-String 'mttvdd') { throw 'Driver package left behind' }
+          if (Get-ChildItem Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -match SignPath) { throw 'Publisher left behind' }
+          if (Test-Path "$env:ProgramFiles\lan-remote\virtual-screen") { throw 'Folder left behind' }
+          $global:LASTEXITCODE = 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: shots
+          path: shots
