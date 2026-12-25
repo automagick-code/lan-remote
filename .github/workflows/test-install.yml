@@ -120,7 +120,7 @@ jobs:
         run: |
           # Loads only the installer's functions, to try the network search. It normally skips the PC it runs on.
           $ast = [Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$null)
-          $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-LanAddress', 'Test-Port', 'Get-SunshinePc', 'Find-SunshinePc' }, $true) | ForEach-Object { Invoke-Expression $_.Extent.Text }
+          $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-Vpn', 'Get-LanAddress', 'Test-Port', 'Get-SunshinePc', 'Find-SunshinePc' }, $true) | ForEach-Object { Invoke-Expression $_.Extent.Text }
           $time = Measure-Command { $found = @(Find-SunshinePc -IncludeThisPc) }
           "Search took $([int]$time.TotalSeconds) s and found: $($found.Name)"
           if ($found.Name -notcontains $env:COMPUTERNAME) { throw 'The network search did not find Sunshine' }
