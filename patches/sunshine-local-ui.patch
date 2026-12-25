@@ -1,0 +1,2856 @@
+diff --git a/docs/api.md b/docs/api.md
+index 9ba23241..ff064c6d 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -2,31 +2,29 @@
+ 
+ Sunshine has a RESTful API which can be used to interact with the service.
+ 
+-Unless otherwise specified, authentication is required for all API calls. You can authenticate using
+-basic authentication with the admin username and password.
++The API has no login. It only accepts requests made on the computer that runs Sunshine, addressed to `localhost`,
++`127.0.0.1` or `[::1]`. Requests that a browser marks as coming from another website are refused.
+ 
+ ## CSRF Protection
+ 
+ State-changing API endpoints (POST, DELETE) are protected against Cross-Site Request Forgery (CSRF) attacks.
+ 
+ **For Web Browsers:**
+-- Requests from same-origin (configured via `csrf_allowed_origins`) are automatically allowed
++- Requests from same-origin are automatically allowed
+ - Cross-origin requests require a CSRF token
+ 
+ **For Non-Browser Applications:**
+ - Non-browser clients (e.g. `curl`, scripts, custom apps) are **exempt** from CSRF protection
+-- CSRF attacks require a browser to silently attach credentials to a cross-origin request — this threat
+-  does not apply to non-browser clients that explicitly provide credentials with every request
+ - Requests with no `Origin` or `Referer` header (as is typical for non-browser clients) are automatically
+   allowed without a CSRF token
+ 
+ **Example (browser-equivalent cross-origin request):**
+ ```bash
+ # Get CSRF token
+-curl -u user:pass https://localhost:47990/api/csrf-token
++curl https://localhost:47990/api/csrf-token
+ 
+ # Use token in request
+-curl -u user:pass -H "X-CSRF-Token: your_token_here" \
++curl -H "X-CSRF-Token: your_token_here" \
+   -X POST https://localhost:47990/api/restart
+ ```
+ 
+@@ -82,9 +80,6 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
+ ## GET /api/logs
+ @copydoc confighttp::getLogs()
+ 
+-## POST /api/password
+-@copydoc confighttp::savePassword()
+-
+ ## POST /api/pin
+ @copydoc confighttp::savePin()
+ 
+diff --git a/docs/configuration.md b/docs/configuration.md
+index a7d50258..740cf541 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -1776,71 +1776,6 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
+     </tr>
+ </table>
+ 
+-### origin_web_ui_allowed
+-
+-<table>
+-    <tr>
+-        <td>Description</td>
+-        <td colspan="2">
+-            The origin of the remote endpoint address that is not denied for HTTPS Web UI.
+-        </td>
+-    </tr>
+-    <tr>
+-        <td>Default</td>
+-        <td colspan="2">@code{}
+-            lan
+-            @endcode</td>
+-    </tr>
+-    <tr>
+-        <td>Example</td>
+-        <td colspan="2">@code{}
+-            origin_web_ui_allowed = lan
+-            @endcode</td>
+-    </tr>
+-    <tr>
+-        <td rowspan="3">Choices</td>
+-        <td>pc</td>
+-        <td>Only localhost may access the web ui</td>
+-    </tr>
+-    <tr>
+-        <td>lan</td>
+-        <td>Only LAN devices may access the web ui</td>
+-    </tr>
+-    <tr>
+-        <td>wan</td>
+-        <td>Anyone may access the web ui</td>
+-    </tr>
+-</table>
+-
+-### csrf_allowed_origins
+-
+-<table>
+-    <tr>
+-        <td>Description</td>
+-        <td colspan="2">
+-            Comma-separated list of additional allowed origins for CSRF protection. These origins will be
+-            appended to the default allowed origins (localhost variants and the configured web UI port).
+-            Requests from allowed origins can access state-changing API endpoints without CSRF tokens.
+-            <br><br>
+-            @attention{Only add origins you trust. Each origin must be a complete URL prefix
+-            including protocol and host (e.g., https://example.com). Port numbers are optional.}
+-        </td>
+-    </tr>
+-    <tr>
+-        <td>Default</td>
+-        <td colspan="2">
+-            Empty, uses built-in defaults: https://localhost, https://127.0.0.1, https://[::1],
+-            with configured UI port variants
+-            </td>
+-    </tr>
+-    <tr>
+-        <td>Example</td>
+-        <td colspan="2">@code{}
+-            csrf_allowed_origins = https://myapp.local,https://custom.domain.com
+-            @endcode</td>
+-    </tr>
+-</table>
+-
+ ### external_ip
+ 
+ <table>
+@@ -2072,29 +2007,6 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
+     </tr>
+ </table>
+ 
+-### credentials_file
+-
+-<table>
+-    <tr>
+-        <td>Description</td>
+-        <td colspan="2">
+-            The file where user credentials for the UI are stored.
+-        </td>
+-    </tr>
+-    <tr>
+-        <td>Default</td>
+-        <td colspan="2">@code{}
+-            sunshine_state.json
+-            @endcode</td>
+-    </tr>
+-    <tr>
+-        <td>Example</td>
+-        <td colspan="2">@code{}
+-            credentials_file = sunshine_state.json
+-            @endcode</td>
+-    </tr>
+-</table>
+-
+ ### log_path
+ 
+ <table>
+diff --git a/docs/getting_started.md b/docs/getting_started.md
+index 4f1bb107..999b628d 100644
+--- a/docs/getting_started.md
++++ b/docs/getting_started.md
+@@ -689,15 +689,12 @@ on how to set up a headless streaming server without autologin and dummy plugs (
+ ### Configuration
+ 
+ Sunshine is configured via the web ui, which is available on [https://localhost:47990](https://localhost:47990)
+-by default. You may replace *localhost* with your internal ip address.
++by default. It only works on the computer that runs Sunshine, and it has no login.
+ 
+ > [!NOTE]
+ > Ignore any warning given by your browser about "insecure website". This is due to the SSL certificate
+ > being self-signed.
+ 
+-> [!CAUTION]
+-> If running for the first time, make sure to note the username and password that you created.
+-
+ 1. Change the web-ui to your desired theme, using the dropdown menu in the navbar.
+    ![Theme Selection](images/split-themes.png)
+ 2. Add games and applications.
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index 945ba343..d0dec052 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -2,28 +2,6 @@
+ 
+ ## General
+ 
+-### Forgotten Credentials
+-If you forgot your credentials to the web UI, try this.
+-
+-@tabs_grouped{linux-package|:|
+-  @tab{General |:| ```bash
+-    sunshine --creds {new-username} {new-password}
+-    ```
+-  }
+-  @tab{AppImage |:| ```bash
+-    ./sunshine.AppImage --creds {new-username} {new-password}
+-    ```
+-  }
+-  @tab{Flatpak |:| ```bash
+-    flatpak run --command=sunshine dev.lizardbyte.app.Sunshine --creds {new-username} {new-password}
+-    ```
+-  }
+-}
+-
+-> [!TIP]
+-> Remember to replace `{new-username}` and `{new-password}` with your new credentials.
+-> Do not include the curly braces.
+-
+ ### Unusual Mouse Behavior
+ If you experience unusual mouse behavior, try attaching a physical mouse to the Sunshine host.
+ 
+@@ -39,7 +17,7 @@ settings; assign Sunshine's virtual touchscreen and pen tablet through the compo
+ ### Web UI Access
+ Can't access the web UI?
+ 
+-1. Check firewall rules.
++1. Open it on the computer that runs Sunshine, as `https://localhost:47990`. It does not answer other computers.
+ 
+ ### Controller works on Steam but not in games
+ One trick might be to change Steam settings and check or uncheck the configuration to support Xbox/PlayStation
+diff --git a/src/config.cpp b/src/config.cpp
+index 816e3f1b..43f1b777 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -829,8 +829,6 @@ namespace config {
+    * @brief Default NVHTTP server configuration values used before file and CLI overrides.
+    */
+   nvhttp_t nvhttp {
+-    "lan",  // origin web manager
+-
+     PRIVATE_KEY_FILE,
+     CERTIFICATE_FILE,
+ 
+@@ -875,10 +873,6 @@ namespace config {
+     "en",  // locale
+     2,  // min_log_level
+     0,  // flags
+-    {},  // User file
+-    {},  // Username
+-    {},  // Password
+-    {},  // Password Salt
+     platf::appdata().string() + "/sunshine.conf",  // config file
+     {},  // cmd args
+     47989,  // Base port number
+@@ -888,7 +882,6 @@ namespace config {
+     false,  // notify_pre_releases
+     true,  // system_tray
+     {},  // prep commands
+-    {},  // csrf_allowed_origins
+   };
+ 
+   /**
+@@ -1802,10 +1795,6 @@ namespace config {
+     path_f(vars, "log_path", config::sunshine.log_file);
+     path_f(vars, "file_state", nvhttp.file_state);
+ 
+-    // Must be run after "file_state"
+-    config::sunshine.credentials_file = config::nvhttp.file_state;
+-    path_f(vars, "credentials_file", config::sunshine.credentials_file);
+-
+     string_f(vars, "external_ip", nvhttp.external_ip);
+     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
+ 
+@@ -1818,33 +1807,6 @@ namespace config {
+     string_f(vars, "mic_device", audio.mic_device);
+     bool_f(vars, "mic_set_default", audio.mic_set_default);
+ 
+-    string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+-
+-    // Parse CSRF allowed origins - always include defaults, then append user-configured origins
+-    std::vector<std::string> user_csrf_origins;
+-    string_list_f(vars, "csrf_allowed_origins", user_csrf_origins);
+-
+-    // Start with default localhost variants
+-    sunshine.csrf_allowed_origins = {
+-      "https://localhost",
+-      "https://127.0.0.1",
+-      "https://[::1]"
+-    };
+-
+-    // Validate and append user-configured origins
+-    bool csrf_invalid_config = false;
+-    for (const auto &origin : user_csrf_origins) {
+-      if (origin.size() > 8 && origin.starts_with("https://")) {
+-        sunshine.csrf_allowed_origins.push_back(origin);
+-      } else {
+-        csrf_invalid_config = true;
+-        BOOST_LOG(warning) << "Invalid 'csrf_allowed_origins' entry rejected: "sv << origin;
+-      }
+-    }
+-    if (csrf_invalid_config) {
+-      BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#csrf_allowed_origins"sv;
+-    }
+-
+     int to = -1;
+     int_between_f(vars, "ping_timeout", to, {-1, std::numeric_limits<int>::max()});
+     if (to != -1) {
+@@ -1936,13 +1898,6 @@ namespace config {
+     int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
+     sunshine.port = (std::uint16_t) port;
+ 
+-    // Now that we have the port, add web UI port-specific origins to CSRF allowed list
+-    // Web UI runs on port + 1 (PORT_HTTPS offset is 1 for confighttp)
+-    const unsigned short web_ui_port = sunshine.port + 1;
+-    sunshine.csrf_allowed_origins.push_back(std::format("https://localhost:{}", web_ui_port));
+-    sunshine.csrf_allowed_origins.push_back(std::format("https://127.0.0.1:{}", web_ui_port));
+-    sunshine.csrf_allowed_origins.push_back(std::format("https://[::1]:{}", web_ui_port));
+-
+     string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});
+     string_f(vars, "bind_address", sunshine.bind_address);
+ 
+@@ -2172,6 +2127,8 @@ namespace config {
+         service_ctrl::wait_for_ui_ready();
+       }
+ 
++      launch_ui();
++
+       // Always return 1 to ensure Sunshine doesn't start normally
+       return 1;
+     }
+diff --git a/src/config.h b/src/config.h
+index 93340fd3..2ad3a06a 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -286,7 +286,6 @@ namespace config {
+   struct nvhttp_t {
+     // Could be any of the following values:
+     // pc|lan|wan
+-    std::string origin_web_ui_allowed;  ///< Origin policy used for Web UI access checks.
+ 
+     std::string pkey;  ///< Private key PEM string or path.
+     std::string cert;  ///< Certificate PEM string or path.
+@@ -380,12 +379,6 @@ namespace config {
+     std::string locale;  ///< Locale selected for Sunshine UI and log messages.
+     int min_log_level;  ///< Minimum severity level written to the configured log sink.
+     std::bitset<flag::FLAG_SIZE> flags;  ///< Runtime flags parsed from command-line options.
+-    std::string credentials_file;  ///< Path to the stored pairing credentials file.
+-
+-    std::string username;  ///< Username for the local Web UI account.
+-    std::string password;  ///< Password hash or secret for the local Web UI account.
+-    std::string salt;  ///< Salt used when hashing the Web UI password.
+-
+     std::string config_file;  ///< Path to the active Sunshine configuration file.
+ 
+     /**
+@@ -407,10 +400,6 @@ namespace config {
+     bool notify_pre_releases;  ///< Notify users about pre-release updates.
+     bool system_tray;  ///< Enable the system tray integration.
+     std::vector<prep_cmd_t> prep_cmds;  ///< Preparation commands executed around application launch.
+-
+-    // List of allowed origins for CSRF protection (e.g., "https://example.com,https://app.example.com")
+-    // Comma-separated list of additional origins. Default includes localhost variants and web UI port.
+-    std::vector<std::string> csrf_allowed_origins;  ///< Additional origins allowed by CSRF validation.
+   };
+ 
+   extern video_t video;
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+index 7a5f0c69..46c40df6 100644
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -2,7 +2,7 @@
+  * @file src/confighttp.cpp
+  * @brief Definitions for the Web UI Config HTTP server.
+  *
+- * @todo Authentication, better handling of routes common to nvhttp, cleanup
++ * @todo Better handling of routes common to nvhttp, cleanup
+  */
+ #define BOOST_BIND_GLOBAL_PLACEHOLDERS
+ 
+@@ -376,7 +376,7 @@ namespace confighttp {
+      * @param request Authenticated HTTP request.
+      */
+     void get_virtual_input_license(const resp_https_t &response, const req_https_t &request) {
+-      if (!authenticate(response, request)) {
++      if (!require_local(response, request)) {
+         return;
+       }
+ 
+@@ -597,24 +597,24 @@ namespace confighttp {
+   }
+ 
+   /**
+-   * @brief Send a 401 Unauthorized response.
++   * @brief Send a 403 Forbidden response.
+    * @param response The HTTP response object.
+    * @param request The HTTP request object.
++   * @param reason Short explanation for the log and the response.
+    */
+-  void send_unauthorized(const resp_https_t &response, const req_https_t &request) {
+-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+-    BOOST_LOG(info) << "Web UI: ["sv << address << "] -- not authorized"sv;
++  static void send_forbidden(const resp_https_t &response, const req_https_t &request, const std::string_view reason) {
++    const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
++    BOOST_LOG(info) << "Web UI: ["sv << address << "] -- denied: "sv << reason;
+ 
+-    constexpr auto code = SimpleWeb::StatusCode::client_error_unauthorized;
++    constexpr auto code = SimpleWeb::StatusCode::client_error_forbidden;
+ 
+     nlohmann::json tree;
+     tree["status_code"] = code;
+     tree["status"] = false;
+-    tree["error"] = "Unauthorized";
++    tree["error"] = reason;
+ 
+     const SimpleWeb::CaseInsensitiveMultimap headers {
+       {"Content-Type", "application/json"},
+-      {"WWW-Authenticate", R"(Basic realm="Sunshine Gamestream Host", charset="UTF-8")"},
+       {"X-Frame-Options", "DENY"},
+       {"Content-Security-Policy", "frame-ancestors 'none';"}
+     };
+@@ -622,72 +622,80 @@ namespace confighttp {
+     response->write(code, tree.dump(), headers);
+   }
+ 
+-  /**
+-   * @brief Send a redirect response.
+-   * @param response The HTTP response object.
+-   * @param request The HTTP request object.
+-   * @param path The path to redirect to.
+-   */
+-  void send_redirect(const resp_https_t &response, const req_https_t &request, const char *path) {
+-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+-    BOOST_LOG(info) << "Web UI: ["sv << address << "] -- not authorized"sv;
+-    const SimpleWeb::CaseInsensitiveMultimap headers {
+-      {"Location", path},
+-      {"X-Frame-Options", "DENY"},
+-      {"Content-Security-Policy", "frame-ancestors 'none';"}
+-    };
+-    response->write(SimpleWeb::StatusCode::redirection_temporary_redirect, headers);
++  bool is_local_host_header(std::string_view host) {
++    // Remove the port. The colons inside a bracketed IPv6 address are not port separators.
++    if (const auto colon = host.rfind(':'); colon != std::string_view::npos && !host.ends_with(']')) {
++      const auto port = host.substr(colon + 1);
++      if (port.empty() || !std::ranges::all_of(port, [](const char c) {
++            return c >= '0' && c <= '9';
++          })) {
++        return false;
++      }
++      host = host.substr(0, colon);
++    }
++
++    return boost::iequals(host, "localhost"sv) || host == "127.0.0.1"sv || host == "[::1]"sv;
+   }
+ 
+   /**
+-   * @brief Authenticate the user.
+-   * @param response The HTTP response object.
++   * @brief Check whether a browser says that another website caused this request.
++   *
++   * Following a link to the Web UI is allowed, because that only opens a page and does not let the other site read it.
++   *
+    * @param request The HTTP request object.
+-   * @return True if the user is authenticated, false otherwise.
++   * @return True when the request comes from another site and is not a link being followed.
+    */
+-  bool authenticate(const resp_https_t &response, const req_https_t &request) {
+-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+-
+-    if (const auto ip_type = net::from_address(address); ip_type > http::origin_web_ui_allowed) {
+-      BOOST_LOG(info) << "Web UI: ["sv << address << "] -- denied"sv;
+-      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+-      return false;
+-    }
+-
+-    // If credentials are shown, redirect the user to a /welcome page
+-    if (config::sunshine.username.empty()) {
+-      send_redirect(response, request, "/welcome");
++  static bool is_cross_site_request(const req_https_t &request) {
++    const auto site = request->header.find("Sec-Fetch-Site");
++    if (site == request->header.end() || site->second == "same-origin" || site->second == "none") {
+       return false;
+     }
+ 
+-    auto fg = util::fail_guard([&]() {
+-      send_unauthorized(response, request);
+-    });
++    const auto mode = request->header.find("Sec-Fetch-Mode");
++    const auto dest = request->header.find("Sec-Fetch-Dest");
++    const bool follows_link = request->method == "GET" &&
++                              mode != request->header.end() && mode->second == "navigate" &&
++                              dest != request->header.end() && dest->second == "document";
++    return !follows_link;
++  }
+ 
+-    const auto auth = request->header.find("authorization");
+-    if (auth == request->header.end()) {
++  bool require_local(const resp_https_t &response, const req_https_t &request) {
++    if (const auto address = net::addr_to_normalized_string(request->remote_endpoint().address()); net::from_address(address) != net::PC) {
++      send_forbidden(response, request, "The Web UI can only be used on this computer"sv);
+       return false;
+     }
+ 
+-    const auto &rawAuth = auth->second;
+-    auto authData = SimpleWeb::Crypto::Base64::decode(rawAuth.substr("Basic "sv.length()));
+-
+-    const auto index = static_cast<int>(authData.find(':'));
+-    if (index >= authData.size() - 1) {
++    // A website can point its own name at 127.0.0.1 (DNS rebinding), but the browser still sends that name as the Host.
++    if (request->header.count("Host") != 1 || !is_local_host_header(request->header.find("Host")->second)) {
++      send_forbidden(response, request, "The Web UI can only be opened as localhost"sv);
+       return false;
+     }
+ 
+-    const auto username = authData.substr(0, index);
+-    const auto password = authData.substr(index + 1);
+-
+-    if (const auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string(); !boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password) {
++    if (is_cross_site_request(request)) {
++      send_forbidden(response, request, "Requests from other websites are not allowed"sv);
+       return false;
+     }
+ 
+-    fg.disable();
+     return true;
+   }
+ 
++  void restrict_to_local(https_server_t &server) {
++    const auto guard = [](auto &handlers) {
++      for (auto &entry : handlers) {
++        entry.second = [handler = std::move(entry.second)](const resp_https_t &response, const req_https_t &request) {
++          if (require_local(response, request)) {
++            handler(response, request);
++          }
++        };
++      }
++    };
++
++    for (auto &entry : server.resource) {
++      guard(entry.second);
++    }
++    guard(server.default_resource);
++  }
++
+   /**
+    * @brief Send a 404 Not Found response.
+    *
+@@ -763,20 +771,9 @@ namespace confighttp {
+   /**
+    * @brief Get a unique client identifier for CSRF token management.
+    * @param request The HTTP request object.
+-   * @return A unique identifier based on username or IP address.
++   * @return A unique identifier based on the IP address.
+    */
+   std::string get_client_id(const req_https_t &request) {
+-    // Try to use the authenticated username as client ID
+-    if (const auto auth = request->header.find("authorization"); !config::sunshine.username.empty() && auth != request->header.end()) {
+-      if (const auto &rawAuth = auth->second; rawAuth.rfind("Basic "sv, 0) == 0) {
+-        auto authData = SimpleWeb::Crypto::Base64::decode(rawAuth.substr("Basic "sv.length()));
+-        if (const auto index = static_cast<int>(authData.find(':')); index < authData.size() - 1) {
+-          return authData.substr(0, index);  // Return username
+-        }
+-      }
+-    }
+-
+-    // Fall back to IP address if no username
+     return net::addr_to_normalized_string(request->remote_endpoint().address());
+   }
+ 
+@@ -847,20 +844,16 @@ namespace confighttp {
+    * @brief Validate CSRF token.
+    */
+   bool validate_csrf_token(const resp_https_t &response, const req_https_t &request, const std::string &client_id) {
+-    // Helper function to check if a URL starts with any allowed origin
+-    auto is_allowed_origin = [](const std::string_view url) {
+-      return std::ranges::any_of(config::sunshine.csrf_allowed_origins, [&url](const std::string &allowed_origin) {
+-        // Ensure exact prefix match (with ":" or "/" after to prevent malicious.com matching allowed.com)
+-        if (url.rfind(allowed_origin, 0) != 0) {  // rfind with pos=0 checks if the url starts with allowed_origin
+-          return false;
+-        }
+-        // Check that it's followed by ":" (port) or "/" (path) or is an exact match
+-        const size_t len = allowed_origin.length();
+-        return url.length() == len || url[len] == ':' || url[len] == '/';
+-      });
++    // The Host header was already checked to be this computer, so the only allowed origin is the one being requested.
++    const auto host_it = request->header.find("Host");
++    const std::string own_origin = host_it == request->header.end() ? std::string {} : "https://" + host_it->second;
++    auto is_allowed_origin = [&own_origin](const std::string_view url) {
++      // The origin must be the whole value or be followed by a path, so that a longer host name or port doesn't match
++      return !own_origin.empty() && boost::istarts_with(url, own_origin) &&
++             (url.length() == own_origin.length() || url[own_origin.length()] == '/');
+     };
+ 
+-    // Check if the request is from the same origin (Origin or Referer header matches configured allowed origins)
++    // Check if the request is from the same origin (Origin or Referer header matches the Web UI)
+     const auto origin_it = request->header.find("Origin");
+     if (origin_it != request->header.end() && is_allowed_origin(origin_it->second)) {
+       // Same origin request - allow without CSRF token
+@@ -893,7 +886,6 @@ namespace confighttp {
+       if (query_it == query_params.end()) {
+         auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+         BOOST_LOG(error) << "Web UI: ["sv << address << "] -- CSRF protection blocked request from origin: "sv << blocked_origin;
+-        BOOST_LOG(error) << "Web UI: To allow this origin, add it to the 'csrf_allowed_origins' option in your Sunshine configuration"sv;
+         bad_request(response, "Missing CSRF token");
+         return false;
+       }
+@@ -924,14 +916,8 @@ namespace confighttp {
+     return true;
+   }
+ 
+-  void getPage(const resp_https_t &response, const req_https_t &request, const bool require_auth, const bool redirect_if_username) {
+-    // Special handling for welcome page: redirect if the username is already set
+-    if (redirect_if_username && !config::sunshine.username.empty()) {
+-      send_redirect(response, request, "/");
+-      return;
+-    }
+-
+-    if (require_auth && !authenticate(response, request)) {
++  void getPage(const resp_https_t &response, const req_https_t &request) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1060,7 +1046,7 @@ namespace confighttp {
+    * @api_examples{/api/csrf-token|:| GET|:| null}
+    */
+   void getCSRFToken(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1082,7 +1068,7 @@ namespace confighttp {
+    * @api_examples{/api/apps|:| GET|:| null}
+    */
+   void getApps(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1271,7 +1257,7 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1337,7 +1323,7 @@ namespace confighttp {
+    * @api_examples{/api/apps/close|:| POST|:| null}
+    */
+   void closeApp(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1363,7 +1349,7 @@ namespace confighttp {
+    * @api_examples{/api/apps/9999|:| DELETE|:| null}
+    */
+   void deleteApp(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1414,7 +1400,7 @@ namespace confighttp {
+    * @api_examples{/api/clients/list|:| GET|:| null}
+    */
+   void getClients(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1446,7 +1432,7 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+     std::string client_id = get_client_id(request);
+@@ -1500,7 +1486,7 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1541,7 +1527,7 @@ namespace confighttp {
+    * @api_examples{/api/clients/unpair-all|:| POST|:| null}
+    */
+   void unpairAll(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1568,7 +1554,7 @@ namespace confighttp {
+    * @api_examples{/api/config|:| GET|:| null}
+    */
+   void getConfig(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1589,7 +1575,7 @@ namespace confighttp {
+   }
+ 
+   /**
+-   * @brief Get the locale setting. This endpoint does not require authentication.
++   * @brief Get the locale setting.
+    * @param response The HTTP response object.
+    * @param request The HTTP request object.
+    *
+@@ -1625,7 +1611,7 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1671,7 +1657,7 @@ namespace confighttp {
+    * @api_examples{/api/covers/9999 |:| GET|:| null}
+    */
+   void getCover(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1744,7 +1730,12 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
++      return;
++    }
++
++    std::string client_id = get_client_id(request);
++    if (!validate_csrf_token(response, request, client_id)) {
+       return;
+     }
+ 
+@@ -1797,7 +1788,7 @@ namespace confighttp {
+    * @api_examples{/api/logs|:| GET|:| null}
+    */
+   void getLogs(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1811,94 +1802,13 @@ namespace confighttp {
+     response->write(SimpleWeb::StatusCode::success_ok, content, headers);
+   }
+ 
+-  /**
+-   * @brief Update existing credentials.
+-   * @param response The HTTP response object.
+-   * @param request The HTTP request object.
+-   * The body for the post request should be JSON serialized in the following format:
+-   * @code{.json}
+-   * {
+-   *   "currentUsername": "Current Username",
+-   *   "currentPassword": "Current Password",
+-   *   "newUsername": "New Username",
+-   *   "newPassword": "New Password",
+-   *   "confirmNewPassword": "Confirm New Password"
+-   * }
+-   * @endcode
+-   *
+-   * @api_examples{/api/password|:| POST|:| {"currentUsername":"admin","currentPassword":"admin","newUsername":"admin","newPassword":"admin","confirmNewPassword":"admin"}}
+-   */
+-  void savePassword(const resp_https_t &response, const req_https_t &request) {
+-    if (!check_content_type(response, request, "application/json")) {
+-      return;
+-    }
+-    if (!config::sunshine.username.empty() && !authenticate(response, request)) {
+-      return;
+-    }
+-
+-    std::string client_id = get_client_id(request);
+-    if (!validate_csrf_token(response, request, client_id)) {
+-      return;
+-    }
+-
+-    print_req(request);
+-
+-    std::vector<std::string> errors = {};
+-    std::stringstream ss;
+-    std::stringstream config_stream;
+-    ss << request->content.rdbuf();
+-    try {
+-      // TODO: Input Validation
+-      nlohmann::json output_tree;
+-      nlohmann::json input_tree = nlohmann::json::parse(ss);
+-      std::string username = input_tree.value("currentUsername", "");
+-      std::string newUsername = input_tree.value("newUsername", "");
+-      std::string password = input_tree.value("currentPassword", "");
+-      std::string newPassword = input_tree.value("newPassword", "");
+-      std::string confirmPassword = input_tree.value("confirmNewPassword", "");
+-      if (newUsername.empty()) {
+-        newUsername = username;
+-      }
+-      if (newUsername.empty()) {
+-        errors.emplace_back("Invalid Username");
+-      } else {
+-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
+-        if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
+-          if (newPassword.empty() || newPassword != confirmPassword) {
+-            errors.emplace_back("Password Mismatch");
+-          } else {
+-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
+-            http::reload_user_creds(config::sunshine.credentials_file);
+-            output_tree["status"] = true;
+-          }
+-        } else {
+-          errors.emplace_back("Invalid Current Credentials");
+-        }
+-      }
+-
+-      if (!errors.empty()) {
+-        // join the errors array
+-        std::string error_message = std::accumulate(errors.begin(), errors.end(), std::string(), [](const std::string &a, const std::string &b) {
+-          return a.empty() ? b : a + ", " + b;
+-        });
+-        bad_request(response, error_message);
+-        return;
+-      }
+-
+-      send_response(response, output_tree);
+-    } catch (std::exception &e) {
+-      BOOST_LOG(warning) << "SavePassword: "sv << e.what();
+-      bad_request(response, e.what());
+-    }
+-  }
+-
+   /**
+    * @brief List client pairing requests that are waiting for PIN approval.
+    *
+    * @api_examples{/api/pin|:| GET|:| null}
+    */
+   void getPendingPairings(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1931,7 +1841,7 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -1982,7 +1892,7 @@ namespace confighttp {
+     if (!check_content_type(response, request, "application/json")) {
+       return;
+     }
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2030,7 +1940,7 @@ namespace confighttp {
+    * @api_examples{/api/reset-display-device-persistence|:| POST|:| null}
+    */
+   void resetDisplayDevicePersistence(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2056,7 +1966,7 @@ namespace confighttp {
+    * @api_examples{/api/reset-portal-token|:| POST|:| null}
+    */
+   void resetPortalToken(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2091,7 +2001,7 @@ namespace confighttp {
+    * @api_examples{/api/restart|:| POST|:| null}
+    */
+   void restart(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2112,7 +2022,7 @@ namespace confighttp {
+    * @api_examples{/api/permissions|:| GET|:| null}
+    */
+   void getPermissions(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2153,7 +2063,7 @@ namespace confighttp {
+    * @api_examples{/api/permissions/request|:| POST|:| {"id":"screen_recording"}}
+    */
+   void requestPermission(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+     const auto client_id = get_client_id(request);
+@@ -2266,7 +2176,7 @@ namespace confighttp {
+    * @api_examples{/api/virtual-input/status|:| GET|:| null}
+    */
+   void getVirtualInputStatus(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2303,7 +2213,7 @@ namespace confighttp {
+    * @api_examples{/api/virtual-input/license|:| POST|:| {"action":"validate"}}
+    */
+   void updateVirtualInputLicense(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2468,7 +2378,7 @@ namespace confighttp {
+    * @api_examples{/api/browse?path=/home/user&type=directory|:| GET|:| null}
+    */
+   void browseDirectory(const resp_https_t &response, const req_https_t &request) {
+-    if (!authenticate(response, request)) {
++    if (!require_local(response, request)) {
+       return;
+     }
+ 
+@@ -2551,17 +2461,9 @@ namespace confighttp {
+     const auto shutdown_event = mail::man->event<bool>(mail::shutdown);
+ 
+     const auto port_https = net::map_port(PORT_HTTPS);
+-    const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
+ 
+     https_server_t server {config::nvhttp.cert, config::nvhttp.pkey};
+ 
+-    // Helper to create SPA entry handlers without repeating the signature
+-    auto page_handler = [](bool require_auth = true, bool redirect_if_username = false) {
+-      return [require_auth, redirect_if_username](const resp_https_t &response, const req_https_t &request) {
+-        getPage(response, request, require_auth, redirect_if_username);
+-      };
+-    };
+-
+     // Unsupported methods use the common HTTP handler signature and do not inspect the request.
+     const https_handler_t bad_request_handler = [](const resp_https_t &response, const req_https_t &) {
+       bad_request(response);
+@@ -2573,10 +2475,6 @@ namespace confighttp {
+     server.default_resource["PUT"] = bad_request_handler;
+     server.default_resource["GET"] = getFallbackPage;
+ 
+-    // Public SPA routes with authentication behavior that differs from the default fallback
+-    server.resource["^/logout/?$"]["GET"] = page_handler(false);
+-    server.resource["^/welcome/?$"]["GET"] = page_handler(false, true);
+-
+     // rest api
+     server.resource["^/api/browse$"]["GET"] = browseDirectory;
+     server.resource["^/api/apps$"]["GET"] = getApps;
+@@ -2593,7 +2491,6 @@ namespace confighttp {
+     server.resource["^/api/covers/([0-9]+)$"]["GET"] = getCover;
+     server.resource["^/api/covers/upload$"]["POST"] = uploadCover;
+     server.resource["^/api/csrf-token$"]["GET"] = getCSRFToken;
+-    server.resource["^/api/password$"]["POST"] = savePassword;
+     server.resource["^/api/pin$"]["DELETE"] = cancelPairing;
+     server.resource["^/api/pin$"]["GET"] = getPendingPairings;
+     server.resource["^/api/pin$"]["POST"] = savePin;
+@@ -2612,17 +2509,18 @@ namespace confighttp {
+     server.resource["^/images/logo-sunshine-45.png$"]["GET"] = getSunshineLogoImage;
+     server.resource["^/assets\\/.+$"]["GET"] = getAsset;
+ 
++    // There is no login, so every route above must only answer this computer. Keep this after the last route.
++    restrict_to_local(server);
++
+     server.config.reuse_address = true;
+-    server.config.address = net::get_bind_address(address_family);
++    server.config.address = LISTEN_ADDRESS;
+     server.config.port = port_https;
+ 
+-    const auto display_addr = net::get_bind_address_url_host();
+-
+     auto accept_and_run = [&](auto *https_server) {
+       try {
+         platf::set_thread_name("confighttp::tcp");
+-        https_server->start([&display_addr](const unsigned short port) {
+-          BOOST_LOG(info) << "Configuration UI available at [https://"sv << display_addr << ":" << port << "]";
++        https_server->start([](const unsigned short port) {
++          BOOST_LOG(info) << "Configuration UI available at [https://localhost:"sv << port << "]";
+         });
+       } catch (boost::system::system_error &err) {
+         // It's possible the exception gets thrown after calling server->stop() from a different thread
+diff --git a/src/confighttp.h b/src/confighttp.h
+index fb379312..459579f9 100644
+--- a/src/confighttp.h
++++ b/src/confighttp.h
+@@ -33,14 +33,36 @@ namespace confighttp {
+   using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
+   using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
+ 
++  constexpr auto LISTEN_ADDRESS = "127.0.0.1";  ///< The Web UI is never opened on the network.
++
+   // Main server start function
+   void start();
+ 
+   void print_req(const req_https_t &request);
+   void send_response(const resp_https_t &response, const nlohmann::json &output_tree);
+-  void send_unauthorized(const resp_https_t &response, const req_https_t &request);
+-  void send_redirect(const resp_https_t &response, const req_https_t &request, const char *path);
+-  bool authenticate(const resp_https_t &response, const req_https_t &request);
++  /**
++   * @brief Check whether a Host header names this computer.
++   *
++   * @param host Host header value, with or without a port.
++   * @return True for localhost, 127.0.0.1 and [::1] only.
++   */
++  bool is_local_host_header(std::string_view host);
++  /**
++   * @brief Allow a request only when it was made on this computer and not by another website.
++   *
++   * The Web UI has no login, so this check is what protects it. It is not configurable.
++   *
++   * @param response HTTP response object that receives the refusal.
++   * @param request HTTP request data from the client.
++   * @return True when processing may continue.
++   */
++  bool require_local(const resp_https_t &response, const req_https_t &request);
++  /**
++   * @brief Put the require_local() check in front of every route registered so far.
++   *
++   * @param server HTTPS server whose routes are wrapped.
++   */
++  void restrict_to_local(https_server_t &server);
+   void not_found(const resp_https_t &response, const std::string &error_message = "Not Found");
+   void bad_request(const resp_https_t &response, const std::string &error_message = "Bad Request");
+   /**
+@@ -76,10 +98,8 @@ namespace confighttp {
+    *
+    * @param response HTTP response object to populate.
+    * @param request HTTP request data from the client.
+-   * @param require_auth Whether HTTP authentication is required.
+-   * @param redirect_if_username Whether configured users should be redirected to the authenticated home route.
+    */
+-  void getPage(const resp_https_t &response, const req_https_t &request, bool require_auth = true, bool redirect_if_username = false);
++  void getPage(const resp_https_t &response, const req_https_t &request);
+   /**
+    * @brief Serve the SPA entry for browser routes and preserve 404 responses for server-owned route prefixes.
+    *
+@@ -93,7 +113,15 @@ namespace confighttp {
+   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
+ 
+   /**
+-   * @brief List authenticated pairing requests awaiting operator approval.
++   * @brief Save a cover image from the request or from IGDB.
++   *
++   * @param response HTTP response object to populate.
++   * @param request HTTP request data from the client.
++   */
++  void uploadCover(const resp_https_t &response, const req_https_t &request);
++
++  /**
++   * @brief List pairing requests awaiting operator approval.
+    *
+    * @param response HTTP response object to populate.
+    * @param request HTTP request data from the client.
+diff --git a/src/entry_handler.cpp b/src/entry_handler.cpp
+index 14780933..1c7c5ced 100644
+--- a/src/entry_handler.cpp
++++ b/src/entry_handler.cpp
+@@ -27,7 +27,7 @@ extern "C" {
+ using namespace std::literals;
+ 
+ std::string get_launch_ui_url(const std::optional<std::string> &path) {
+-  std::string url = std::format("https://{}:{}", net::get_bind_address_url_host(), static_cast<int>(net::map_port(confighttp::PORT_HTTPS)));
++  std::string url = std::format("https://localhost:{}", static_cast<int>(net::map_port(confighttp::PORT_HTTPS)));
+   if (path) {
+     url += *path;
+   }
+@@ -35,20 +35,16 @@ std::string get_launch_ui_url(const std::optional<std::string> &path) {
+ }
+ 
+ void launch_ui(const std::optional<std::string> &path) {
+-  platf::open_url(get_launch_ui_url(path));
++  const auto url = get_launch_ui_url(path);
++#ifdef _WIN32
++  if (platf::open_app_window(url)) {
++    return;
++  }
++#endif
++  platf::open_url(url);
+ }
+ 
+ namespace args {
+-  int creds(const char *name, int argc, char *argv[]) {
+-    if (argc < 2 || argv[0] == "help"sv || argv[1] == "help"sv) {
+-      help(name);
+-    }
+-
+-    http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]);
+-
+-    return 0;
+-  }
+-
+   int help(const char *name) {
+     logging::print_help(name);
+     return 0;
+diff --git a/src/entry_handler.h b/src/entry_handler.h
+index 886c76c0..a44eee14 100644
+--- a/src/entry_handler.h
++++ b/src/entry_handler.h
+@@ -35,19 +35,6 @@ void launch_ui(const std::optional<std::string> &path = std::nullopt);
+  * @brief Functions for handling command line arguments.
+  */
+ namespace args {
+-  /**
+-   * @brief Reset the user credentials.
+-   * @param name The name of the program.
+-   * @param argc The number of arguments.
+-   * @param argv The arguments.
+-   * @examples
+-   * creds("sunshine", 2, {"new_username", "new_password"});
+-   * @examples_end
+-   *
+-   * @return Process exit code from updating the stored credentials.
+-   */
+-  int creds(const char *name, int argc, char *argv[]);
+-
+   /**
+    * @brief Print help to stdout, then exit.
+    * @param name The name of the program.
+diff --git a/src/httpcommon.cpp b/src/httpcommon.cpp
+index d12d0103..c84360f7 100644
+--- a/src/httpcommon.cpp
++++ b/src/httpcommon.cpp
+@@ -37,24 +37,13 @@ namespace http {
+   namespace fs = std::filesystem;
+   namespace pt = boost::property_tree;
+ 
+-  int reload_user_creds(const std::string &file);
+-  /**
+-   * @brief Check whether the Web UI credentials file exists and is readable.
+-   *
+-   * @param file Path to the credentials file.
+-   * @return True when the credentials file is present.
+-   */
+-  bool user_creds_exist(const std::string &file);
+-
+   std::string unique_id;  ///< Unique ID.
+-  net::net_e origin_web_ui_allowed;  ///< Origin web ui allowed.
+ 
+   /**
+    * @brief Load persisted HTTP credentials and initialize shared request state.
+    */
+   int init() {
+     bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
+-    origin_web_ui_allowed = net::from_enum_string(config::nvhttp.origin_web_ui_allowed);
+ 
+     if (clean_slate) {
+       unique_id = uuid_util::uuid_t::generate().string();
+@@ -66,85 +55,6 @@ namespace http {
+     if ((!fs::exists(config::nvhttp.pkey) || !fs::exists(config::nvhttp.cert)) && create_creds(config::nvhttp.pkey, config::nvhttp.cert)) {
+       return -1;
+     }
+-    if (!user_creds_exist(config::sunshine.credentials_file)) {
+-      BOOST_LOG(info) << "Open the Web UI to set your new username and password and getting started";
+-    } else if (reload_user_creds(config::sunshine.credentials_file)) {
+-      return -1;
+-    }
+-    return 0;
+-  }
+-
+-  /**
+-   * @brief Save user creds.
+-   *
+-   * @param file Credentials file path.
+-   * @param username Username to save.
+-   * @param password Password to save.
+-   * @param run_our_mouth Whether to log user-facing status messages.
+-   * @return 0 on success, non-zero on failure.
+-   */
+-  int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
+-    pt::ptree outputTree;
+-
+-    if (fs::exists(file)) {
+-      try {
+-        pt::read_json(file, outputTree);
+-      } catch (std::exception &e) {
+-        BOOST_LOG(error) << "Couldn't read user credentials: "sv << e.what();
+-        return -1;
+-      }
+-    }
+-
+-    auto salt = crypto::rand_alphabet(16);
+-    outputTree.put("username", username);
+-    outputTree.put("salt", salt);
+-    outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+-    try {
+-      pt::write_json(file, outputTree);
+-    } catch (std::exception &e) {
+-      BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
+-      return -1;
+-    }
+-
+-    BOOST_LOG(info) << "New credentials have been created"sv;
+-    return 0;
+-  }
+-
+-  /**
+-   * @brief Check whether the Web UI credentials file exists and is readable.
+-   */
+-  bool user_creds_exist(const std::string &file) {
+-    if (!fs::exists(file)) {
+-      return false;
+-    }
+-
+-    pt::ptree inputTree;
+-    try {
+-      pt::read_json(file, inputTree);
+-      return inputTree.find("username") != inputTree.not_found() &&
+-             inputTree.find("password") != inputTree.not_found() &&
+-             inputTree.find("salt") != inputTree.not_found();
+-    } catch (std::exception &e) {
+-      BOOST_LOG(error) << "validating user credentials: "sv << e.what();
+-    }
+-
+-    return false;
+-  }
+-
+-  /**
+-   * @brief Reload the Web UI credentials from disk.
+-   */
+-  int reload_user_creds(const std::string &file) {
+-    pt::ptree inputTree;
+-    try {
+-      pt::read_json(file, inputTree);
+-      config::sunshine.username = inputTree.get<std::string>("username");
+-      config::sunshine.password = inputTree.get<std::string>("password");
+-      config::sunshine.salt = inputTree.get<std::string>("salt");
+-    } catch (std::exception &e) {
+-      BOOST_LOG(error) << "loading user credentials: "sv << e.what();
+-      return -1;
+-    }
+     return 0;
+   }
+ 
+diff --git a/src/httpcommon.h b/src/httpcommon.h
+index 9e737530..52e7ee81 100644
+--- a/src/httpcommon.h
++++ b/src/httpcommon.h
+@@ -27,20 +27,6 @@ namespace http {
+    * @return Created creds object or status.
+    */
+   int create_creds(const std::string &pkey, const std::string &cert);
+-  int save_user_creds(
+-    const std::string &file,
+-    const std::string &username,
+-    const std::string &password,
+-    bool run_our_mouth = false
+-  );
+-
+-  /**
+-   * @brief Reload Web UI user credentials from disk.
+-   *
+-   * @param file Destination path for the downloaded content.
+-   * @return 0 when credentials reload successfully; nonzero on failure.
+-   */
+-  int reload_user_creds(const std::string &file);
+   /**
+    * @brief Download a URL to a local file using libcurl.
+    *
+@@ -66,6 +52,5 @@ namespace http {
+   std::string url_get_host(const std::string &url);
+ 
+   extern std::string unique_id;
+-  extern net::net_e origin_web_ui_allowed;
+ 
+ }  // namespace http
+diff --git a/src/logging.cpp b/src/logging.cpp
+index 6e01979e..9ee11318 100644
+--- a/src/logging.cpp
++++ b/src/logging.cpp
+@@ -271,7 +271,6 @@ namespace logging {
+       << "    Note: The configuration will be created if it doesn't exist."sv << std::endl
+       << std::endl
+       << "    --help                    | print help"sv << std::endl
+-      << "    --creds username password | set user credentials for the Web manager"sv << std::endl
+       << "    --version                 | print the version of sunshine"sv << std::endl
+       << std::endl
+       << "    flags"sv << std::endl
+diff --git a/src/main.cpp b/src/main.cpp
+index 841e5c8c..e09931c9 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -76,9 +76,6 @@ void on_signal(int sig, FN &&fn) {
+  * @brief Dispatch commands through a common signature, ignoring arguments each command does not need.
+  */
+ std::map<std::string_view, std::function<int(const char *name, int argc, char **argv)>> cmd_to_func {
+-  {"creds"sv, [](const char *name, int argc, char **argv) {
+-     return args::creds(name, argc, argv);
+-   }},
+   {"help"sv, [](const char *name, int, char **) {
+      return args::help(name);
+    }},
+diff --git a/src/platform/common.h b/src/platform/common.h
+index aca065b1..f15dca2d 100644
+--- a/src/platform/common.h
++++ b/src/platform/common.h
+@@ -1212,6 +1212,15 @@ namespace platf {
+    */
+   void open_url(const std::string &url);
+ 
++#ifdef _WIN32
++  /**
++   * @brief Open a url in its own Microsoft Edge window, without tabs or an address bar.
++   * @param url The url to open.
++   * @return True when the window was launched; false when Edge isn't installed or didn't start.
++   */
++  bool open_app_window(const std::string &url);
++#endif
++
+   /**
+    * @brief Attempt to gracefully terminate a process group.
+    * @param native_handle The native handle of the process group.
+diff --git a/src/platform/windows/misc.cpp b/src/platform/windows/misc.cpp
+index f9cea5a3..19611b26 100644
+--- a/src/platform/windows/misc.cpp
++++ b/src/platform/windows/misc.cpp
+@@ -1143,6 +1143,38 @@ namespace platf {
+     }
+   }
+ 
++  bool open_app_window(const std::string &url) {
++    for (const auto *const folder : {L"ProgramFiles(x86)", L"ProgramFiles"}) {
++      std::array<wchar_t, MAX_PATH> program_files;
++      const auto length = GetEnvironmentVariableW(folder, program_files.data(), program_files.size());
++      if (!length || length >= program_files.size()) {
++        continue;
++      }
++
++      const auto edge = std::wstring {program_files.data(), length} + LR"(\Microsoft\Edge\Application\msedge.exe)";
++      if (GetFileAttributesW(edge.c_str()) == INVALID_FILE_ATTRIBUTES) {
++        continue;
++      }
++
++      const auto command = std::format("{} {}", utf_utils::to_utf8(escape_argument(edge)), utf_utils::to_utf8(escape_argument(L"--app=" + utf_utils::from_utf8(url))));
++      boost::process::v1::environment _env = boost::this_process::environment();
++      auto working_dir = boost::filesystem::path();
++      std::error_code ec;
++
++      auto child = run_command(false, false, command, working_dir, _env, nullptr, ec, nullptr);
++      if (ec) {
++        BOOST_LOG(warning) << "Couldn't open ["sv << url << "] in its own window: "sv << ec.message();
++        return false;
++      }
++
++      BOOST_LOG(info) << "Opening ["sv << url << "] in its own window"sv;
++      child.detach();
++      return true;
++    }
++
++    return false;
++  }
++
+   /**
+    * @brief Set the calling thread's Windows scheduling priority.
+    */
+diff --git a/src/upnp.cpp b/src/upnp.cpp
+index ea2bab0c..d93ce62c 100644
+--- a/src/upnp.cpp
++++ b/src/upnp.cpp
+@@ -12,7 +12,6 @@
+ 
+ // local includes
+ #include "config.h"
+-#include "confighttp.h"
+ #include "globals.h"
+ #include "logging.h"
+ #include "network.h"
+@@ -100,7 +99,6 @@ namespace upnp {
+       auto control = std::to_string(net::map_port(stream::CONTROL_PORT));
+       auto gs_http = std::to_string(net::map_port(nvhttp::PORT_HTTP));
+       auto gs_https = std::to_string(net::map_port(nvhttp::PORT_HTTPS));
+-      auto wm_http = std::to_string(net::map_port(confighttp::PORT_HTTPS));
+ 
+       mappings.assign({
+         {{rtsp, rtsp, "TCP"s}, "Sunshine - RTSP"s},
+@@ -111,11 +109,6 @@ namespace upnp {
+         {{gs_https, gs_https, "TCP"s}, "Sunshine - Client HTTPS"s},
+       });
+ 
+-      // Only map port for the Web Manager if it is configured to accept connection from WAN
+-      if (net::from_enum_string(config::nvhttp.origin_web_ui_allowed) > net::LAN) {
+-        mappings.emplace_back(mapping_t {{wm_http, wm_http, "TCP"s}, "Sunshine - Web UI"s});
+-      }
+-
+       // Start the mapping thread
+       upnp_thread = std::jthread {&deinit_t::upnp_thread_proc, this};
+     }
+diff --git a/src_assets/common/assets/web/Logout.vue b/src_assets/common/assets/web/Logout.vue
+deleted file mode 100644
+index a6ef166f..00000000
+--- a/src_assets/common/assets/web/Logout.vue
++++ /dev/null
+@@ -1,31 +0,0 @@
+-<template>
+-  <Navbar-Simple></Navbar-Simple>
+-  <div class="container py-5">
+-    <div class="row justify-content-center">
+-      <div class="col-md-8 col-lg-6">
+-        <div class="card">
+-          <div class="card-body text-center">
+-            <h1 class="h3 mb-3">{{ $t('logout.logged_out') }}</h1>
+-            <p class="text-muted mb-4">{{ $t('logout.logged_out_desc') }}</p>
+-            <a class="btn btn-primary" href="./">
+-              <log-in :size="18" class="icon"></log-in>
+-              {{ $t('logout.login') }}
+-            </a>
+-          </div>
+-        </div>
+-      </div>
+-    </div>
+-  </div>
+-</template>
+-
+-<script>
+-  import { LogIn } from '@lucide/vue'
+-  import NavbarSimple from './NavbarSimple.vue'
+-
+-  export default {
+-    components: {
+-      LogIn,
+-      NavbarSimple,
+-    },
+-  }
+-</script>
+diff --git a/src_assets/common/assets/web/Navbar.vue b/src_assets/common/assets/web/Navbar.vue
+index 9b8d4fe0..0b3fc5e6 100644
+--- a/src_assets/common/assets/web/Navbar.vue
++++ b/src_assets/common/assets/web/Navbar.vue
+@@ -52,27 +52,6 @@
+             <li class="nav-item">
+               <ThemeToggle/>
+             </li>
+-            <li class="nav-item dropdown">
+-              <button class="nav-link dropdown-toggle" type="button" id="navbarUserMenu"
+-                      data-bs-toggle="dropdown" aria-expanded="false" aria-label="User menu" title="User menu">
+-                <CircleUserRound :size="18" class="icon"></CircleUserRound>
+-              </button>
+-              <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="navbarUserMenu">
+-                <li>
+-                  <RouterLink class="dropdown-item d-flex align-items-center" to="/password">
+-                    <Shield :size="18" class="icon"></Shield>
+-                    {{ $t('navbar.password') }}
+-                  </RouterLink>
+-                </li>
+-                <li><hr class="dropdown-divider"></li>
+-                <li>
+-                  <button type="button" class="dropdown-item d-flex align-items-center" @click="logout">
+-                    <LogOut :size="18" class="icon"></LogOut>
+-                    {{ $t('navbar.logout') }}
+-                  </button>
+-                </li>
+-              </ul>
+-            </li>
+           </ul>
+         </div>
+       </div>
+@@ -82,7 +61,7 @@
+ </template>
+ 
+ <script>
+-import { CircleUserRound, Home, Info, Layers, Lock, LogOut, Settings, Shield, Star } from '@lucide/vue'
++import { Home, Info, Layers, Lock, Settings, Star } from '@lucide/vue'
+ import ThemeToggle from './ThemeToggle.vue'
+ import Notification from './Notification.vue'
+ 
+@@ -95,28 +74,7 @@ export default {
+     Layers,
+     Star,
+     Settings,
+-    Shield,
+-    Info,
+-    CircleUserRound,
+-    LogOut
+-  },
+-  methods: {
+-    logout() {
+-      const cacheBuster = Date.now().toString()
+-      const logoutPageUrl = new URL('/logout', globalThis.location.href)
+-      const request = new XMLHttpRequest()
+-      const finish = () => {
+-        globalThis.location.replace(logoutPageUrl.toString())
+-      }
+-
+-      request.open('GET', '/', true, 'sunshine-logout', cacheBuster)
+-      request.setRequestHeader('Cache-Control', 'no-store')
+-      request.onload = finish
+-      request.onerror = finish
+-      request.ontimeout = finish
+-      request.timeout = 5000
+-      request.send()
+-    }
++    Info
+   }
+ }
+ </script>
+diff --git a/src_assets/common/assets/web/Password.vue b/src_assets/common/assets/web/Password.vue
+deleted file mode 100644
+index 5e0c766a..00000000
+--- a/src_assets/common/assets/web/Password.vue
++++ /dev/null
+@@ -1,115 +0,0 @@
+-<template>
+-  <Navbar></Navbar>
+-  <div id="content" class="container">
+-    <div class="my-4">
+-      <h1>{{ $t('password.password_change') }}</h1>
+-      <p>{{ $t('password.password_change_desc') }}</p>
+-    </div>
+-    <form @submit.prevent="save">
+-      <div class="card">
+-        <div class="card-body">
+-          <div class="row">
+-            <div class="col-md-6">
+-              <h4>{{ $t('password.current_creds') }}</h4>
+-              <div class="mb-3">
+-                <label for="currentUsername" class="form-label">{{ $t('_common.username') }}</label>
+-                <input required type="text" class="form-control" id="currentUsername"
+-                  v-model="passwordData.currentUsername" />
+-              </div>
+-              <div class="mb-3">
+-                <label for="currentPassword" class="form-label">{{ $t('_common.password') }}</label>
+-                <input autocomplete="current-password" type="password" class="form-control" id="currentPassword"
+-                  v-model="passwordData.currentPassword" />
+-              </div>
+-            </div>
+-            <div class="col-md-6">
+-              <h4>{{ $t('password.new_creds') }}</h4>
+-              <div class="mb-3">
+-                <label for="newUsername" class="form-label">{{ $t('_common.username') }}</label>
+-                <input type="text" class="form-control" id="newUsername" v-model="passwordData.newUsername" />
+-                <div class="form-text">{{ $t('password.new_username_desc') }}</div>
+-              </div>
+-              <div class="mb-3">
+-                <label for="newPassword" class="form-label">{{ $t('_common.password') }}</label>
+-                <input autocomplete="new-password" required type="password" class="form-control" id="newPassword"
+-                  v-model="passwordData.newPassword" />
+-              </div>
+-              <div class="mb-3">
+-                <label for="confirmNewPassword" class="form-label">{{ $t('password.confirm_password') }}</label>
+-                <input autocomplete="new-password" required type="password" class="form-control" id="confirmNewPassword"
+-                  v-model="passwordData.confirmNewPassword" />
+-              </div>
+-            </div>
+-          </div>
+-        </div>
+-      </div>
+-      <div class="alert alert-danger my-3" v-if="error"><b>Error: </b>{{error}}</div>
+-      <div class="alert alert-success my-3" v-if="success">
+-        <b>{{ $t('_common.success') }}</b> {{ $t('password.success_msg') }}
+-      </div>
+-      <div class="mb-3 mt-4">
+-        <button type="submit" class="btn btn-primary">
+-          <save :size="18" class="icon"></save>
+-          {{ $t('_common.save') }}
+-        </button>
+-      </div>
+-    </form>
+-  </div>
+-</template>
+-
+-<script>
+-  import Navbar from './Navbar.vue'
+-  import { apiFetch } from './fetch_utils'
+-  import { Save } from '@lucide/vue'
+-
+-  export default {
+-    components: {
+-      Navbar,
+-      Save,
+-    },
+-    data() {
+-      return {
+-        error: null,
+-        success: false,
+-        passwordData: {
+-          currentUsername: "",
+-          currentPassword: "",
+-          newUsername: "",
+-          newPassword: "",
+-          confirmNewPassword: "",
+-        },
+-      };
+-    },
+-    methods: {
+-      /**
+-       * @brief Update credentials and reload after a successful response.
+-       *
+-       * @return {Promise<void>} Completion of the credential request and response processing.
+-       */
+-      async save() {
+-        this.error = null;
+-        const response = await apiFetch("./api/password", {
+-          method: "POST",
+-          headers: {
+-            'Content-Type': 'application/json'
+-          },
+-          body: JSON.stringify(this.passwordData),
+-        });
+-        if (response.status !== 200) {
+-          this.error = "Internal Server Error";
+-          return;
+-        }
+-
+-        const result = await response.json();
+-        this.success = result.status;
+-        if (this.success === true) {
+-          setTimeout(() => {
+-            document.location.reload();
+-          }, 5000);
+-        } else {
+-          this.error = result.error;
+-        }
+-      },
+-    },
+-  }
+-</script>
+diff --git a/src_assets/common/assets/web/Welcome.vue b/src_assets/common/assets/web/Welcome.vue
+deleted file mode 100644
+index 3810dd73..00000000
+--- a/src_assets/common/assets/web/Welcome.vue
++++ /dev/null
+@@ -1,107 +0,0 @@
+-<template>
+-  <Navbar-Simple></Navbar-Simple>
+-  <Notification></Notification>
+-  <main id="content" class="container" role="main">
+-    <h1 class="my-4">{{ $t('welcome.greeting') }}</h1>
+-    <p>{{ $t('welcome.create_creds') }}</p>
+-    <div class="d-flex gap-4 align-items-start">
+-      <div class="card">
+-        <div class="card-body">
+-          <div class="alert alert-warning">
+-            {{ $t('welcome.create_creds_alert') }}
+-          </div>
+-          <form @submit.prevent="save">
+-            <div class="mb-3">
+-              <label for="usernameInput" class="form-label">{{ $t('_common.username') }}</label>
+-              <input type="text" class="form-control" id="usernameInput" autocomplete="username"
+-                v-model="passwordData.newUsername" />
+-            </div>
+-            <div class="mb-3">
+-              <label for="passwordInput" class="form-label">{{ $t('_common.password') }}</label>
+-              <input type="password" class="form-control" id="passwordInput" autocomplete="new-password"
+-                v-model="passwordData.newPassword" required />
+-            </div>
+-            <div class="mb-3">
+-              <label for="confirmPasswordInput" class="form-label">{{ $t('welcome.confirm_password') }}</label>
+-              <input type="password" class="form-control" id="confirmPasswordInput" autocomplete="new-password"
+-                v-model="passwordData.confirmNewPassword" required />
+-            </div>
+-            <button type="submit" class="btn btn-primary" v-bind:disabled="loading">
+-              <log-in :size="18" class="icon"></log-in>
+-              {{ $t('welcome.login') }}
+-            </button>
+-            <div class="alert alert-danger mt-3 mb-0" v-if="error"><b>{{ $t('_common.error') }}</b> {{error}}</div>
+-            <div class="alert alert-success mt-3 mb-0" v-if="success">
+-              <b>{{ $t('_common.success') }}</b> {{ $t('welcome.welcome_success') }}
+-            </div>
+-          </form>
+-        </div>
+-      </div>
+-      <div>
+-        <Resource-Card></Resource-Card>
+-      </div>
+-    </div>
+-  </main>
+-</template>
+-
+-<script>
+-  import ResourceCard from './ResourceCard.vue'
+-  import { apiFetch } from './fetch_utils'
+-  import Notification from './Notification.vue'
+-  import NavbarSimple from './NavbarSimple.vue'
+-  import { LogIn } from '@lucide/vue'
+-
+-  export default {
+-    components: {
+-      ResourceCard,
+-      Notification,
+-      NavbarSimple,
+-      LogIn,
+-    },
+-    data() {
+-      return {
+-        error: null,
+-        success: false,
+-        loading: false,
+-        passwordData: {
+-          newUsername: "sunshine",
+-          newPassword: "",
+-          confirmNewPassword: "",
+-        },
+-      };
+-    },
+-    methods: {
+-      /**
+-       * @brief Create credentials and reload after a successful response.
+-       *
+-       * @return {Promise<void>} Completion of the credential request and response processing.
+-       */
+-      async save() {
+-        this.error = null;
+-        this.loading = true;
+-        const response = await apiFetch("./api/password", {
+-          method: "POST",
+-          headers: {
+-            'Content-Type': 'application/json'
+-          },
+-          body: JSON.stringify(this.passwordData),
+-        });
+-        this.loading = false;
+-        if (response.status !== 200) {
+-          this.error = "Internal Server Error";
+-          return;
+-        }
+-
+-        const result = await response.json();
+-        this.success = result.status;
+-        if (this.success === true) {
+-          setTimeout(() => {
+-            document.location.reload();
+-          }, 5000);
+-        } else {
+-          this.error = result.error;
+-        }
+-      },
+-    },
+-  }
+-</script>
+diff --git a/src_assets/common/assets/web/configs/config_tabs.json b/src_assets/common/assets/web/configs/config_tabs.json
+index 1a9720f2..3a4959c2 100644
+--- a/src_assets/common/assets/web/configs/config_tabs.json
++++ b/src_assets/common/assets/web/configs/config_tabs.json
+@@ -75,8 +75,6 @@
+       "address_family": "ipv4",
+       "bind_address": "",
+       "port": 47989,
+-      "origin_web_ui_allowed": "lan",
+-      "csrf_allowed_origins": "",
+       "external_ip": "",
+       "lan_encryption_mode": 0,
+       "wan_encryption_mode": 1,
+@@ -90,7 +88,6 @@
+     "nameKey": "config.category_config_files",
+     "options": {
+       "file_apps": "",
+-      "credentials_file": "",
+       "log_path": "",
+       "pkey": "",
+       "cert": "",
+diff --git a/src_assets/common/assets/web/configs/tabs/Files.vue b/src_assets/common/assets/web/configs/tabs/Files.vue
+index af1c6374..6b6e0bf1 100644
+--- a/src_assets/common/assets/web/configs/tabs/Files.vue
++++ b/src_assets/common/assets/web/configs/tabs/Files.vue
+@@ -18,13 +18,6 @@ const config = ref(props.config)
+       <div class="form-text">{{ $t('config.file_apps_desc') }}</div>
+     </div>
+ 
+-    <!-- Credentials File -->
+-    <div class="mb-3">
+-      <label for="credentials_file" class="form-label">{{ $t('config.credentials_file') }}</label>
+-      <input type="text" class="form-control" id="credentials_file" placeholder="sunshine_state.json" v-model="config.credentials_file" />
+-      <div class="form-text">{{ $t('config.credentials_file_desc') }}</div>
+-    </div>
+-
+     <!-- Log Path -->
+     <div class="mb-3">
+       <label for="log_path" class="form-label">{{ $t('config.log_path') }}</label>
+diff --git a/src_assets/common/assets/web/configs/tabs/Network.vue b/src_assets/common/assets/web/configs/tabs/Network.vue
+index d09cba9d..7da621c7 100644
+--- a/src_assets/common/assets/web/configs/tabs/Network.vue
++++ b/src_assets/common/assets/web/configs/tabs/Network.vue
+@@ -104,31 +104,6 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
+         </tr>
+         </tbody>
+       </table>
+-      <!-- add warning about exposing web ui to the internet -->
+-      <div class="alert alert-warning" v-if="config.origin_web_ui_allowed === 'wan'">
+-        <TriangleAlert :size="20" /> {{ $t('config.port_warning') }}
+-      </div>
+-    </div>
+-
+-    <!-- Origin Web UI Allowed -->
+-    <div class="mb-3">
+-      <label for="origin_web_ui_allowed" class="form-label">{{ $t('config.origin_web_ui_allowed') }}</label>
+-      <select id="origin_web_ui_allowed" class="form-select" v-model="config.origin_web_ui_allowed">
+-        <option value="pc">{{ $t('config.origin_web_ui_allowed_pc') }}</option>
+-        <option value="lan">{{ $t('config.origin_web_ui_allowed_lan') }}</option>
+-        <option value="wan">{{ $t('config.origin_web_ui_allowed_wan') }}</option>
+-      </select>
+-      <div class="form-text">{{ $t('config.origin_web_ui_allowed_desc') }}</div>
+-    </div>
+-
+-    <!-- CSRF Allowed Origins -->
+-    <div class="mb-3">
+-      <label for="csrf_allowed_origins" class="form-label">{{ $t('config.csrf_allowed_origins') }}</label>
+-      <input type="text"
+-             class="form-control"
+-             id="csrf_allowed_origins"
+-             v-model="config.csrf_allowed_origins" />
+-      <div class="form-text">{{ $t('config.csrf_allowed_origins_desc') }}</div>
+     </div>
+ 
+     <!-- External IP -->
+diff --git a/src_assets/common/assets/web/router.js b/src_assets/common/assets/web/router.js
+index 96873f24..f39fc44d 100644
+--- a/src_assets/common/assets/web/router.js
++++ b/src_assets/common/assets/web/router.js
+@@ -12,11 +12,8 @@ const routes = [
+   { path: '/clients', redirect: '/' },
+   { path: '/config', component: () => import('./Config.vue') },
+   { path: '/featured', component: () => import('./Featured.vue') },
+-  { path: '/logout', component: () => import('./Logout.vue') },
+-  { path: '/password', component: () => import('./Password.vue') },
+   { path: '/pin', component: () => import('./Pin.vue') },
+   { path: '/troubleshooting', component: () => import('./Troubleshooting.vue') },
+-  { path: '/welcome', component: () => import('./Welcome.vue') },
+   { path: '/:pathMatch(.*)*', redirect: '/' },
+ ]
+ 
+diff --git a/tests/unit/test_confighttp.cpp b/tests/unit/test_confighttp.cpp
+index 9fe7fb78..6606fddf 100644
+--- a/tests/unit/test_confighttp.cpp
++++ b/tests/unit/test_confighttp.cpp
+@@ -22,6 +22,8 @@
+ #include <utility>
+ 
+ // lib includes
++#include <boost/asio.hpp>
++#include <boost/asio/ssl.hpp>
+ #include <Simple-Web-Server/client_https.hpp>
+ #include <Simple-Web-Server/crypto.hpp>
+ #include <Simple-Web-Server/server_https.hpp>
+@@ -105,11 +107,7 @@ protected:
+   std::jthread server_thread;
+   unsigned short port = 0;
+ 
+-  std::string saved_username;
+-  std::string saved_password;
+-  std::string saved_salt;
+   std::string saved_locale;
+-  std::vector<std::string> saved_csrf_allowed_origins;
+   std::filesystem::path test_web_dir;
+   std::filesystem::path cert_file;
+   std::filesystem::path key_file;
+@@ -132,28 +130,11 @@ protected:
+     }));
+ 
+     // Save current config
+-    saved_username = config::sunshine.username;
+-    saved_password = config::sunshine.password;
+-    saved_salt = config::sunshine.salt;
+     saved_locale = config::sunshine.locale;
+-    saved_csrf_allowed_origins = config::sunshine.csrf_allowed_origins;
+-
+-    // Set up test credentials
+-    config::sunshine.username = "testuser";
+-    config::sunshine.salt = "testsalt";
+-    config::sunshine.password = util::hex(crypto::hash("testpass" + config::sunshine.salt)).to_string();
+ 
+     // Set test locale
+     config::sunshine.locale = "en";
+ 
+-    // Set test web UI port (will be used in SetUp after server starts)
+-    // For now, just set the base defaults - we'll add the port-specific ones after server starts
+-    config::sunshine.csrf_allowed_origins = {
+-      "https://localhost",
+-      "https://127.0.0.1",
+-      "https://[::1]"
+-    };
+-
+     // Create test web directory in temp
+     test_web_dir = std::filesystem::temp_directory_path() / "sunshine_test_confighttp";  // NOSONAR(cpp:S5443): safe for tests
+     std::filesystem::create_directories(test_web_dir / "web");
+@@ -189,29 +170,20 @@ protected:
+     server->config.timeout_request = 5;
+     server->config.timeout_content = 300;
+ 
+-    // Add a route to test authentication directly
+-    server->resource["^/auth-test$"]["GET"] = [](
++    // Add a route to test the local access check directly
++    server->resource["^/local-test$"]["GET"] = [](
+                                                 const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
+                                                 const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> &request
+                                               ) {
+-      // Call the actual confighttp::authenticate function
+-      const bool authenticated = confighttp::authenticate(response, request);
++      // Call the actual confighttp::require_local function
++      const bool allowed = confighttp::require_local(response, request);
+ 
+-      if (authenticated) {
++      if (allowed) {
+         SimpleWeb::CaseInsensitiveMultimap headers;
+         headers.emplace("Content-Type", "text/plain");
+-        response->write("authenticated", headers);
++        response->write("allowed", headers);
+       }
+-      // If not authenticated, authenticate() already sent the response
+-    };
+-
+-    // Add a route to test send_unauthorized
+-    server->resource["^/unauthorized-test$"]["GET"] = [](
+-                                                        const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
+-                                                        const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> &request
+-                                                      ) {
+-      // Call the actual confighttp::send_unauthorized function
+-      confighttp::send_unauthorized(response, request);
++      // If not allowed, require_local() already sent the response
+     };
+ 
+     // Add a route to test not_found
+@@ -245,15 +217,6 @@ protected:
+       confighttp::send_response(response, test_json);
+     };
+ 
+-    // Add a route to test send_redirect
+-    server->resource["^/redirect-test$"]["GET"] = [](
+-                                                    const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
+-                                                    const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> &request
+-                                                  ) {
+-      // Call the actual confighttp::send_redirect function
+-      confighttp::send_redirect(response, request, "/redirected-location");
+-    };
+-
+     // Add a route to test check_content_type
+     server->resource["^/content-type-test$"]["POST"] = [](
+                                                          const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
+@@ -299,23 +262,7 @@ protected:
+                                               ) {
+       // Call the actual confighttp::getPage function
+       // Note: This reads the SPA index from WEB_DIR, so the fixture creates it in SetUp().
+-      confighttp::getPage(response, request, true, false);
+-    };
+-
+-    // Add a route to test getPage without auth requirement
+-    server->resource["^/page-noauth-test$"]["GET"] = [](
+-                                                       const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
+-                                                       const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> &request
+-                                                     ) {
+-      confighttp::getPage(response, request, false, false);
+-    };
+-
+-    // Add a route to test getPage with redirect_if_username
+-    server->resource["^/page-redirect-test$"]["GET"] = [](
+-                                                         const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
+-                                                         const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> &request
+-                                                       ) {
+-      confighttp::getPage(response, request, false, true);
++      confighttp::getPage(response, request);
+     };
+ 
+     // Add a route to test getLocale
+@@ -347,6 +294,17 @@ protected:
+     server->resource["^/api/apps$"]["POST"] = confighttp::saveApp;
+     server->default_resource["GET"] = confighttp::getFallbackPage;
+ 
++    server->resource["^/cover-upload-test$"]["POST"] = confighttp::uploadCover;
++
++    // These handlers have no check of their own, so only restrict_to_local() protects them
++    server->resource["^/unguarded-test$"]["GET"] = [](const confighttp::resp_https_t &response, const confighttp::req_https_t &) {
++      response->write("reached");
++    };
++    server->default_resource["PUT"] = [](const confighttp::resp_https_t &response, const confighttp::req_https_t &) {
++      response->write("reached");
++    };
++    confighttp::restrict_to_local(*server);
++
+     // Start server
+     server_thread = std::jthread([this]() {
+       server->start([this](const unsigned short assigned_port) {
+@@ -361,11 +319,6 @@ protected:
+ 
+     ASSERT_NE(port, 0) << "Server failed to start";
+ 
+-    // Now that we have the port, add it to CSRF allowed origins
+-    config::sunshine.csrf_allowed_origins.push_back(std::format("https://localhost:{}", port));
+-    config::sunshine.csrf_allowed_origins.push_back(std::format("https://127.0.0.1:{}", port));
+-    config::sunshine.csrf_allowed_origins.push_back(std::format("https://[::1]:{}", port));
+-
+     // Set up client
+     client = std::make_unique<SimpleWeb::Client<SimpleWeb::HTTPS>>(std::format("localhost:{}", port), false);
+     client->config.timeout = 5;
+@@ -382,11 +335,7 @@ protected:
+     confighttp::reset_permission_statuses_for_testing();
+     confighttp::reset_portal_token_path_provider_for_testing();
+ 
+-    config::sunshine.username = saved_username;
+-    config::sunshine.password = saved_password;
+-    config::sunshine.salt = saved_salt;
+     config::sunshine.locale = saved_locale;
+-    config::sunshine.csrf_allowed_origins = saved_csrf_allowed_origins;
+     nvhttp::expire_pair_sessions(std::chrono::steady_clock::time_point::max());
+ 
+     // Clean up test HTML file from WEB_DIR
+@@ -400,24 +349,45 @@ protected:
+     BaseTest::TearDown();
+   }
+ 
+-  static std::string create_auth_header(const std::string &username, const std::string &password) {
+-    return "Basic " + SimpleWeb::Crypto::Base64::encode(username + ":" + password);
++  /**
++   * @brief Send a request with full control over its headers, including Host.
++   *
++   * @param request_line Method and path, for example "GET /local-test".
++   * @param headers Header lines, each ending in CRLF.
++   * @param address Address of this computer to connect to and from.
++   * @return HTTP status code, or 0 when no response arrived.
++   */
++  int raw_request_status(const std::string &request_line, const std::string &headers, const std::string &address = "127.0.0.1") const {
++    namespace asio = boost::asio;
++    const auto ip = asio::ip::make_address(address);
++    asio::io_context io_context;
++    asio::ssl::context ssl_context {asio::ssl::context::tls_client};
++    ssl_context.set_verify_mode(asio::ssl::verify_none);
++    asio::ssl::stream<asio::ip::tcp::socket> stream {io_context, ssl_context};
++    stream.next_layer().open(asio::ip::tcp::v4());
++    stream.next_layer().bind({ip, 0});
++    stream.next_layer().connect({ip, port});
++    stream.handshake(asio::ssl::stream_base::client);
++    asio::write(stream, asio::buffer(std::format("{} HTTP/1.1\r\n{}Content-Length: 0\r\n\r\n", request_line, headers)));
++
++    std::string response;
++    boost::system::error_code ec;
++    asio::read_until(stream, asio::dynamic_buffer(response), "\r\n", ec);
++    return response.starts_with("HTTP/1.1 ") && response.size() >= 12 ? std::stoi(response.substr(9, 3)) : 0;
+   }
+ 
+   /**
+-   * @brief Build authenticated JSON POST headers with a fresh CSRF token.
++   * @brief Build same-client JSON POST headers with a fresh CSRF token.
+    *
+    * @return Headers suitable for POST /api/apps.
+    */
+   SimpleWeb::CaseInsensitiveMultimap authenticated_json_headers() {
+     SimpleWeb::CaseInsensitiveMultimap auth_headers;
+-    auth_headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+     const auto token_response = client->request("GET", "/csrf-token-test", "", auth_headers);
+     EXPECT_EQ(token_response->status_code, "200 OK");
+     const auto csrf_token = nlohmann::json::parse(token_response->content.string()).at("csrf_token").get<std::string>();
+ 
+     SimpleWeb::CaseInsensitiveMultimap headers;
+-    headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+     headers.emplace("Content-Type", "application/json");
+     headers.emplace("X-CSRF-Token", csrf_token);
+     return headers;
+@@ -545,7 +515,7 @@ namespace {
+ /**
+  * @brief Parameterized fixture for endpoints that require authentication.
+  */
+-class AuthenticatedConfigHttpEndpointTest: public ConfigHttpTest, public testing::WithParamInterface<endpoint_request_t> {};
++class CrossSiteConfigHttpEndpointTest: public ConfigHttpTest, public testing::WithParamInterface<endpoint_request_t> {};
+ 
+ /**
+  * @brief Parameterized fixture for endpoints protected from cross-origin requests.
+@@ -557,16 +527,21 @@ class CsrfProtectedConfigHttpEndpointTest: public ConfigHttpTest, public testing
+  */
+ class InvalidVirtualInputLicenseRequestTest: public ConfigHttpTest, public testing::WithParamInterface<invalid_license_request_t> {};
+ 
+-TEST_P(AuthenticatedConfigHttpEndpointTest, RejectsUnauthenticatedRequest) {
++TEST_P(CrossSiteConfigHttpEndpointTest, RejectsRequestFromAnotherWebsite) {
+   const auto &request = GetParam();
+-  const auto response = client->request(request.method, request.path, request.body);
+-  ASSERT_EQ(response->status_code, "401 Unauthorized");
+-  EXPECT_NE(response->header.find("WWW-Authenticate"), response->header.end());
++  for (const auto *const site : {"cross-site", "same-site"}) {
++    SimpleWeb::CaseInsensitiveMultimap headers;
++    headers.emplace("Sec-Fetch-Site", site);
++    headers.emplace("Sec-Fetch-Mode", "no-cors");
++
++    const auto response = client->request(request.method, request.path, request.body, headers);
++    EXPECT_EQ(response->status_code, "403 Forbidden") << site;
++  }
+ }
+ 
+ INSTANTIATE_TEST_SUITE_P(
+   ConfigHttpEndpoints,
+-  AuthenticatedConfigHttpEndpointTest,
++  CrossSiteConfigHttpEndpointTest,
+   testing::Values(
+     endpoint_request_t {"Page", "GET", "/page-test", ""},
+     endpoint_request_t {"CsrfToken", "GET", "/csrf-token-test", ""},
+@@ -583,8 +558,8 @@ INSTANTIATE_TEST_SUITE_P(
+ TEST_P(CsrfProtectedConfigHttpEndpointTest, RejectsCrossOriginRequestWithoutToken) {
+   const auto &request = GetParam();
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", "https://example.invalid");
++  headers.emplace("Content-Type", "application/json");
+ 
+   const auto response = client->request(request.method, request.path, request.body, headers);
+   ASSERT_EQ(response->status_code, "400 Bad Request");
+@@ -597,6 +572,7 @@ INSTANTIATE_TEST_SUITE_P(
+   testing::Values(
+     endpoint_request_t {"CsrfValidation", "POST", "/csrf-validate-test", ""},
+     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
++    endpoint_request_t {"CoverUpload", "POST", "/cover-upload-test", R"({"key":"test"})"},
+     endpoint_request_t {"VirtualInputLicenseUpdate", "POST", "/virtual-input-license-test", R"({"action":"validate"})"}
+   ),
+   endpoint_request_name
+@@ -605,7 +581,6 @@ INSTANTIATE_TEST_SUITE_P(
+ TEST_P(InvalidVirtualInputLicenseRequestTest, ReturnsExpectedError) {
+   const auto &request = GetParam();
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+ 
+   const auto response = client->request("POST", "/virtual-input-license-test", request.body, headers);
+@@ -624,31 +599,9 @@ INSTANTIATE_TEST_SUITE_P(
+   invalid_license_request_name
+ );
+ 
+-TEST_F(ConfigHttpTest, PairingMutationsRejectUnauthenticatedRestRequests) {
+-  SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Content-Type", "application/json");
+-
+-  const auto post_response = client->request(
+-    "POST",
+-    "/pairing-test",
+-    R"({"pairing_id":"0123456789abcdef0123456789abcdef","pin":"1234","name":"Client"})",
+-    headers
+-  );
+-  EXPECT_EQ(post_response->status_code, "401 Unauthorized");
+-
+-  const auto delete_response = client->request(
+-    "DELETE",
+-    "/pairing-test",
+-    R"({"pairing_id":"0123456789abcdef0123456789abcdef"})",
+-    headers
+-  );
+-  EXPECT_EQ(delete_response->status_code, "401 Unauthorized");
+-}
+-
+ TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfToken) {
+   const std::string pairing_id = insert_pending_pairing();
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Content-Type", "application/json");
+   headers.emplace("Origin", "https://example.invalid");
+ 
+@@ -680,7 +633,6 @@ TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfT
+ TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
+   const std::string pairing_id = insert_pending_pairing();
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/pairing-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -702,7 +654,6 @@ TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingReque
+   };
+ 
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Content-Type", "application/json");
+   for (const auto &request : invalid_requests) {
+     const auto response = client->request("POST", "/pairing-test", request.dump(), headers);
+@@ -717,7 +668,6 @@ TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingReque
+ TEST_F(ConfigHttpTest, PairingRestApiCancelsOnlyExplicitRequest) {
+   const std::string pairing_id = insert_pending_pairing();
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Content-Type", "application/json");
+ 
+   const auto response = client->request(
+@@ -734,7 +684,6 @@ TEST_F(ConfigHttpTest, PairingRestApiCancelsOnlyExplicitRequest) {
+ TEST_F(ConfigHttpTest, PairingRestApiReportsIncompleteHandshakeAsFailure) {
+   const std::string pairing_id = insert_pending_pairing();
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Content-Type", "application/json");
+ 
+   const auto response = client->request(
+@@ -758,7 +707,6 @@ TEST_F(ConfigHttpTest, PortalTokenResetHandlesSavedTokenForCurrentPlatform) {
+   std::ofstream(token_path) << "saved-token";
+ 
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+ 
+   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
+@@ -774,7 +722,6 @@ TEST_F(ConfigHttpTest, PortalTokenResetHandlesSavedTokenForCurrentPlatform) {
+ 
+ TEST_F(ConfigHttpTest, PortalTokenResetSucceedsWhenTokenDoesNotExist) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+ 
+   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
+@@ -789,7 +736,6 @@ TEST_F(ConfigHttpTest, PortalTokenResetReportsDeletionFailure) {
+   std::ofstream(token_path / "contents") << "not empty";
+ 
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+ 
+   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
+@@ -814,7 +760,6 @@ TEST_F(ConfigHttpTest, PortalTokenResetUsesSessionResolverAndPreservesOtherDeskt
+   });
+ 
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
+ 
+@@ -837,7 +782,6 @@ TEST_F(ConfigHttpTest, PortalTokenResetRemovesMigratedLegacyToken) {
+   });
+ 
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
+ 
+@@ -850,63 +794,72 @@ TEST_F(ConfigHttpTest, PortalTokenResetRemovesMigratedLegacyToken) {
+ }
+ #endif
+ 
+-// Test: confighttp::authenticate() rejects requests without auth header
+-TEST_F(ConfigHttpTest, AuthenticateRejectsNoAuth) {
+-  const auto response = client->request("GET", "/auth-test");
+-  ASSERT_EQ(response->status_code, "401 Unauthorized");
+-
+-  // Check for WWW-Authenticate header
+-  const auto www_auth = response->header.find("WWW-Authenticate");
+-  ASSERT_NE(www_auth, response->header.end());
+-}
+-
+-// Test: confighttp::authenticate() accepts valid credentials
+-TEST_F(ConfigHttpTest, AuthenticateAcceptsValidCredentials) {
+-  SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+-
+-  const auto response = client->request("GET", "/auth-test", "", headers);
++// Test: the Web UI needs no login on this computer
++TEST_F(ConfigHttpTest, LocalRequestNeedsNoLogin) {
++  const auto response = client->request("GET", "/local-test");
+   ASSERT_EQ(response->status_code, "200 OK");
+-
+-  const std::string body = response->content.string();
+-  ASSERT_EQ(body, "authenticated");
++  EXPECT_EQ(response->content.string(), "allowed");
++  EXPECT_EQ(response->header.find("WWW-Authenticate"), response->header.end());
+ }
+ 
+-// Test: confighttp::authenticate() rejects invalid password
+-TEST_F(ConfigHttpTest, AuthenticateRejectsInvalidPassword) {
+-  SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "wrongpass"));
++// Test: only names of this computer are accepted, so DNS rebinding can't reach the Web UI
++TEST(ConfigHttpHostTest, AcceptsOnlyLocalHostNames) {
++  for (const auto *const host : {"localhost", "LOCALHOST", "localhost:47990", "127.0.0.1", "127.0.0.1:47990", "[::1]", "[::1]:47990"}) {
++    EXPECT_TRUE(confighttp::is_local_host_header(host)) << host;
++  }
++  for (const auto *const host : {"", ":47990", "example.com", "example.com:47990", "localhost.example.com", "localhost.example.com:47990", "example.com:localhost", "localhost:", "localhost:47990x", "localhost@example.com", "127.0.0.1.example.com", "192.168.1.5:47990", "0.0.0.0", "::1", "[::1].example.com", "localhost "}) {
++    EXPECT_FALSE(confighttp::is_local_host_header(host)) << host;
++  }
++}
+ 
+-  const auto response = client->request("GET", "/auth-test", "", headers);
+-  ASSERT_EQ(response->status_code, "401 Unauthorized");
++// Test: every route checks the Host header, including routes without a check of their own
++TEST_F(ConfigHttpTest, EveryRouteRejectsForeignHost) {
++  for (const auto *const request : {"GET /local-test", "GET /page-test", "GET /locale-test", "GET /unguarded-test", "GET /some-page", "GET /assets/missing.js", "PUT /anything"}) {
++    EXPECT_EQ(raw_request_status(request, "Host: rebind.example.com\r\n"), 403) << request;
++    EXPECT_EQ(raw_request_status(request, ""), 403) << request;
++    EXPECT_EQ(raw_request_status(request, "Host: localhost\r\nHost: rebind.example.com\r\n"), 403) << request;
++    EXPECT_NE(raw_request_status(request, "Host: localhost\r\n"), 403) << request;
++  }
+ }
+ 
+-// Test: confighttp::authenticate() is case-insensitive for username
+-TEST_F(ConfigHttpTest, AuthenticateCaseInsensitiveUsername) {
+-  SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("TESTUSER", "testpass"));
++// Test: a request over the network is refused even when it claims to be for localhost
++TEST_F(ConfigHttpTest, RejectsNetworkAddress) {
++  boost::asio::io_context io_context;
++  boost::asio::ip::udp::socket socket {io_context, boost::asio::ip::udp::v4()};
++  boost::system::error_code ec;
++  // Connecting a UDP socket sends nothing. It only selects the address this computer uses on its network.
++  socket.connect({boost::asio::ip::make_address("192.0.2.1"), 9}, ec);
++  if (ec) {
++    GTEST_SKIP() << "This computer has no network address";
++  }
+ 
+-  const auto response = client->request("GET", "/auth-test", "", headers);
+-  ASSERT_EQ(response->status_code, "200 OK");
++  const auto address = socket.local_endpoint().address().to_string();
++  for (const auto *const request : {"GET /local-test", "GET /unguarded-test", "GET /some-page", "PUT /anything"}) {
++    EXPECT_EQ(raw_request_status(request, "Host: localhost\r\n", address), 403) << request;
++  }
+ }
+ 
+-// Test: confighttp::send_unauthorized() sends proper 401 response
+-TEST_F(ConfigHttpTest, SendUnauthorizedResponse) {
+-  const auto response = client->request("GET", "/unauthorized-test");
+-  ASSERT_EQ(response->status_code, "401 Unauthorized");
+-
+-  // Check for WWW-Authenticate header
+-  const auto www_auth = response->header.find("WWW-Authenticate");
+-  ASSERT_NE(www_auth, response->header.end());
+-  ASSERT_TRUE(www_auth->second.find("Basic realm") != std::string::npos);
++// Test: the Web UI is not opened on the network
++TEST(ConfigHttpHostTest, ListensOnLoopbackOnly) {
++  EXPECT_TRUE(boost::asio::ip::make_address(confighttp::LISTEN_ADDRESS).is_loopback());
++}
+ 
+-  // Check security headers
+-  assert_security_headers(response);
++// Test: a link from another website may open the Web UI, but that site can't embed or fetch it
++TEST_F(ConfigHttpTest, OnlyLinksMayComeFromAnotherWebsite) {
++  const std::string site = "Host: localhost\r\nSec-Fetch-Site: cross-site\r\n";
++  EXPECT_EQ(raw_request_status("GET /page-test", site + "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"), 200);
++  EXPECT_EQ(raw_request_status("GET /page-test", site + "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n"), 403);
++  EXPECT_EQ(raw_request_status("GET /page-test", site + "Sec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n"), 403);
++  EXPECT_EQ(raw_request_status("POST /csrf-validate-test", site + "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"), 403);
++}
+ 
+-  // Check JSON response
+-  const std::string body = response->content.string();
+-  ASSERT_TRUE(body.find("Unauthorized") != std::string::npos);
+-  ASSERT_TRUE(body.find("401") != std::string::npos);
++// Test: other local ports and look-alike names are not the Web UI's own origin
++TEST_F(ConfigHttpTest, CSRFRejectsLookAlikeOrigins) {
++  for (const auto &origin : {std::string {"null"}, std::string {"https://localhost"}, std::string {"https://localhost:1"}, std::format("http://localhost:{}", port), std::format("https://localhost:{}0", port), std::format("https://localhost:{}.example.com", port), std::format("https://127.0.0.1:{}", port)}) {
++    SimpleWeb::CaseInsensitiveMultimap headers;
++    headers.emplace("Origin", origin);
++    EXPECT_EQ(client->request("POST", "/csrf-validate-test", "", headers)->status_code, "400 Bad Request") << origin;
++  }
+ }
+ 
+ // Test: confighttp::not_found() sends proper 404 response
+@@ -943,20 +896,6 @@ TEST_F(ConfigHttpTest, SendResponseJson) {
+   ASSERT_TRUE(body.find("200") != std::string::npos);
+ }
+ 
+-// Test: confighttp::send_redirect() sends proper redirect response
+-TEST_F(ConfigHttpTest, SendRedirectResponse) {
+-  const auto response = client->request("GET", "/redirect-test");
+-  ASSERT_EQ(response->status_code, "307 Temporary Redirect");
+-
+-  // Check Location header
+-  const auto location = response->header.find("Location");
+-  ASSERT_NE(location, response->header.end());
+-  ASSERT_EQ(location->second, "/redirected-location");
+-
+-  // Check security headers
+-  assert_security_headers(response);
+-}
+-
+ // Test: confighttp::check_content_type() accepts valid content type
+ TEST_F(ConfigHttpTest, CheckContentTypeValid) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+@@ -1005,7 +944,6 @@ TEST_F(ConfigHttpTest, CheckContentTypeWithCharset) {
+ // Test: CSRF token generation
+ TEST_F(ConfigHttpTest, CSRFTokenGeneration) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/csrf-token-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1023,7 +961,6 @@ TEST_F(ConfigHttpTest, CSRFTokenGeneration) {
+ // Test: CSRF token validation with valid token in header
+ TEST_F(ConfigHttpTest, CSRFValidationWithValidTokenInHeader) {
+   SimpleWeb::CaseInsensitiveMultimap auth_headers;
+-  auth_headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   // First, get a CSRF token
+   const auto token_response = client->request("GET", "/csrf-token-test", "", auth_headers);
+@@ -1035,7 +972,6 @@ TEST_F(ConfigHttpTest, CSRFValidationWithValidTokenInHeader) {
+ 
+   // Now make a POST request with the token
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("X-CSRF-Token", csrf_token);
+ 
+   const auto response = client->request("POST", "/csrf-validate-test", "", headers);
+@@ -1048,7 +984,6 @@ TEST_F(ConfigHttpTest, CSRFValidationWithValidTokenInHeader) {
+ // Test: CSRF token validation with missing token (cross-origin request)
+ TEST_F(ConfigHttpTest, CSRFValidationWithMissingToken) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   // Don't set Origin or Referer - this simulates a request that doesn't match allowed origins
+   // The server will require CSRF token
+ 
+@@ -1072,7 +1007,6 @@ TEST_F(ConfigHttpTest, CSRFValidationWithMissingToken) {
+ // Test: CSRF token validation with invalid token (cross-origin request)
+ TEST_F(ConfigHttpTest, CSRFValidationWithInvalidToken) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   // Don't set Origin or Referer - force CSRF validation
+   headers.emplace("X-CSRF-Token", "invalid_token_12345678901234567890");
+ 
+@@ -1091,7 +1025,6 @@ TEST_F(ConfigHttpTest, CSRFValidationWithInvalidToken) {
+ // Test: CSRF same-origin exemption with Origin header
+ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithOrigin) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+ 
+   // Make a POST request without CSRF token but with same-origin Origin header
+@@ -1105,7 +1038,6 @@ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithOrigin) {
+ // Test: CSRF same-origin exemption with Referer header
+ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithReferer) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Referer", std::format("https://localhost:{}/some/page", port));
+ 
+   // Make a POST request without CSRF token but with same-origin Referer header
+@@ -1116,12 +1048,9 @@ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithReferer) {
+   ASSERT_EQ(body, "csrf-valid");
+ }
+ 
+-// Test: confighttp::getPage() serves HTML with authentication
+-TEST_F(ConfigHttpTest, GetPageWithAuth) {
+-  SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+-
+-  const auto response = client->request("GET", "/page-test", "", headers);
++// Test: confighttp::getPage() serves HTML
++TEST_F(ConfigHttpTest, GetPage) {
++  const auto response = client->request("GET", "/page-test");
+   ASSERT_EQ(response->status_code, "200 OK");
+ 
+   // Check Content-Type
+@@ -1140,45 +1069,9 @@ TEST_F(ConfigHttpTest, GetPageWithAuth) {
+   ASSERT_TRUE(body.find("</html>") != std::string::npos);
+ }
+ 
+-// Test: confighttp::getPage() works without authentication when require_auth=false
+-TEST_F(ConfigHttpTest, GetPageWithoutAuthRequired) {
+-  const auto response = client->request("GET", "/page-noauth-test");
+-  ASSERT_EQ(response->status_code, "200 OK");
+-
+-  // Check HTML content is served
+-  const std::string body = response->content.string();
+-  ASSERT_TRUE(body.find("Test Page Content") != std::string::npos);
+-}
+-
+-// Test: confighttp::getPage() redirects when redirect_if_username=true and username is set
+-TEST_F(ConfigHttpTest, GetPageRedirectsWhenUsernameSet) {
+-  // Username is set in SetUp(), so redirect_if_username should trigger redirect
+-  const auto response = client->request("GET", "/page-redirect-test");
+-  ASSERT_EQ(response->status_code, "307 Temporary Redirect");
+-
+-  // Check redirect location
+-  const auto location = response->header.find("Location");
+-  ASSERT_NE(location, response->header.end());
+-  ASSERT_EQ(location->second, "/");
+-}
+-
+-// Test: confighttp::getPage() doesn't redirect when username is empty
+-TEST_F(ConfigHttpTest, GetPageNoRedirectWhenUsernameEmpty) {
+-  // Temporarily clear username
+-  const std::string saved = config::sunshine.username;
+-  config::sunshine.username = "";
+-
+-  const auto response = client->request("GET", "/page-redirect-test");
+-  ASSERT_EQ(response->status_code, "200 OK");
+-
+-  // Restore username
+-  config::sunshine.username = saved;
+-}
+-
+ // Test: browser routes fall back to the SPA entry document
+ TEST_F(ConfigHttpTest, BrowserRouteFallsBackToSpaEntry) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   for (const std::string_view path : {"/future-browser-route", "/apiary", "/assets2"}) {
+     const auto response = client->request("GET", std::string {path}, "", headers);
+@@ -1315,7 +1208,6 @@ protected:
+ // Test: browseDirectory returns 200 with valid JSON for a real directory
+ TEST_F(BrowseDirectoryTest, BrowseListsValidDirectory) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1336,7 +1228,6 @@ TEST_F(BrowseDirectoryTest, BrowseListsValidDirectory) {
+ // Test: returned 'path' field matches the requested directory
+ TEST_F(BrowseDirectoryTest, BrowseResponsePathMatchesRequest) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1350,7 +1241,6 @@ TEST_F(BrowseDirectoryTest, BrowseResponsePathMatchesRequest) {
+ // Test: returned 'parent' field is the parent of 'path'
+ TEST_F(BrowseDirectoryTest, BrowseResponseParentIsCorrect) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1364,7 +1254,6 @@ TEST_F(BrowseDirectoryTest, BrowseResponseParentIsCorrect) {
+ // Test: entries contain the expected subdirectories and files with correct types
+ TEST_F(BrowseDirectoryTest, BrowseResponseContainsExpectedEntries) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1392,7 +1281,6 @@ TEST_F(BrowseDirectoryTest, BrowseResponseContainsExpectedEntries) {
+ // Test: every entry has non-empty 'name', 'type', and 'path' fields
+ TEST_F(BrowseDirectoryTest, BrowseEntryFieldsArePresent) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1412,7 +1300,6 @@ TEST_F(BrowseDirectoryTest, BrowseEntryFieldsArePresent) {
+ // Test: entries are sorted – all directories appear before any file
+ TEST_F(BrowseDirectoryTest, BrowseEntriesSortedDirsFirst) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1432,7 +1319,6 @@ TEST_F(BrowseDirectoryTest, BrowseEntriesSortedDirsFirst) {
+ // Test: entries within each group (dirs / files) are sorted case-insensitively
+ TEST_F(BrowseDirectoryTest, BrowseEntriesSortedAlphabeticallyWithinGroups) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1461,7 +1347,6 @@ TEST_F(BrowseDirectoryTest, BrowseEntriesSortedAlphabeticallyWithinGroups) {
+ // Test: type=directory filter excludes files from the listing
+ TEST_F(BrowseDirectoryTest, BrowseTypeDirFilterExcludesFiles) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "directory"), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1482,7 +1367,6 @@ TEST_F(BrowseDirectoryTest, BrowseTypeDirFilterExcludesFiles) {
+ // Test: type=file returns both files and directories
+ TEST_F(BrowseDirectoryTest, BrowseTypeFileReturnsBoth) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "file"), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1503,7 +1387,6 @@ TEST_F(BrowseDirectoryTest, BrowseTypeFileReturnsBoth) {
+ // Test: type=executable still includes directories for navigation
+ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesDirs) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "executable"), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1520,7 +1403,6 @@ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesDirs) {
+ // Test: type=executable excludes plain (non-executable) files
+ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableExcludesNonExecutableFiles) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "executable"), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1541,7 +1423,6 @@ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableExcludesNonExecutableFiles) {
+ // Test: type=executable includes the known executable file
+ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesExecutableFile) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "executable"), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1562,7 +1443,6 @@ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesExecutableFile) {
+ // Test: supplying a file path navigates to its parent directory
+ TEST_F(BrowseDirectoryTest, BrowseFilepathNavigatesToParentDirectory) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const std::filesystem::path file_path = browse_test_dir / "file_alpha.txt";
+   const auto response = client->request("GET", browse_url(file_path.string()), "", headers);
+@@ -1577,7 +1457,6 @@ TEST_F(BrowseDirectoryTest, BrowseFilepathNavigatesToParentDirectory) {
+ // Test: a non-existent child path falls back to the existing parent directory
+ TEST_F(BrowseDirectoryTest, BrowseNonexistentChildPathFallsBackToParent) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const std::filesystem::path nonexistent = browse_test_dir / "does_not_exist_xyz";
+   const auto response = client->request("GET", browse_url(nonexistent.string()), "", headers);
+@@ -1592,7 +1471,6 @@ TEST_F(BrowseDirectoryTest, BrowseNonexistentChildPathFallsBackToParent) {
+ // Test: a path where both the target and its parent don't exist returns 400
+ TEST_F(BrowseDirectoryTest, BrowseTrulyNonexistentPathReturnsBadRequest) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   // Construct a deeply non-existent path (parent also doesn't exist)
+   const std::string nonexistent = "/sunshine_nonexistent_xyz_54321/also_nonexistent";
+@@ -1603,7 +1481,6 @@ TEST_F(BrowseDirectoryTest, BrowseTrulyNonexistentPathReturnsBadRequest) {
+ // Test: omitting the path parameter returns a valid response (defaults to a browsable location)
+ TEST_F(BrowseDirectoryTest, BrowseEmptyPathReturnsValidResponse) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/browse-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1619,7 +1496,6 @@ TEST_F(BrowseDirectoryTest, BrowseEmptyPathReturnsValidResponse) {
+ // Test (Windows): empty/root path returns the list of logical drive letters
+ TEST_F(BrowseDirectoryTest, BrowseWindowsEmptyPathReturnsDriveList) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/browse-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1643,7 +1519,6 @@ TEST_F(BrowseDirectoryTest, BrowseWindowsEmptyPathReturnsDriveList) {
+ // Test (Unix): browsing "/" returns path == "/" and parent == "/" (at root, parent == self)
+ TEST_F(BrowseDirectoryTest, BrowseUnixRootParentEqualsSelf) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", browse_url("/"), "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1781,7 +1656,6 @@ TEST(ConfigHttpLicenseStatusTest, ClearsSensitiveRequestString) {
+ 
+ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/virtual-input-status-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1792,13 +1666,10 @@ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
+   EXPECT_TRUE(body.at("vigembus").contains("installed"));
+ }
+ 
+-TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {
++TEST_F(ConfigHttpTest, PermissionsEndpointRequiresCsrf) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+   headers.emplace("Content-Type", "application/json");
+-  EXPECT_EQ(client->request("GET", "/permissions-test", "", headers)->status_code, "401 Unauthorized");
+-  EXPECT_EQ(client->request("POST", "/permissions-test", R"({"id":"screen_recording"})", headers)->status_code, "401 Unauthorized");
+ 
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", "https://example.invalid");
+   const auto response = client->request("POST", "/permissions-test", R"({"id":"screen_recording"})", headers);
+   EXPECT_EQ(response->status_code, "400 Bad Request");
+@@ -1807,7 +1678,6 @@ TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {
+ 
+ TEST_F(ConfigHttpTest, PermissionsEndpointReturnsRequiredAndOptionalStatuses) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/permissions-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+@@ -1821,7 +1691,6 @@ TEST_F(ConfigHttpTest, PermissionsEndpointReturnsRequiredAndOptionalStatuses) {
+ TEST_F(ConfigHttpTest, PermissionsEndpointRejectsMalformedAndUnknownRequests) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+   headers.emplace("Content-Type", "application/json");
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+   headers.emplace("Origin", std::format("https://localhost:{}", port));
+ 
+   EXPECT_EQ(client->request("POST", "/permissions-test", "not-json", headers)->status_code, "400 Bad Request");
+@@ -1831,7 +1700,6 @@ TEST_F(ConfigHttpTest, PermissionsEndpointRejectsMalformedAndUnknownRequests) {
+ 
+ TEST_F(ConfigHttpTest, VirtualInputLicenseReturnsCurrentStatus) {
+   SimpleWeb::CaseInsensitiveMultimap headers;
+-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+ 
+   const auto response = client->request("GET", "/virtual-input-license-test", "", headers);
+   ASSERT_EQ(response->status_code, "200 OK");
+diff --git a/tests/unit/test_entry_handler.cpp b/tests/unit/test_entry_handler.cpp
+index 9fb64d21..cdd67cde 100644
+--- a/tests/unit/test_entry_handler.cpp
++++ b/tests/unit/test_entry_handler.cpp
+@@ -44,21 +44,12 @@ TEST_F(LaunchUiUrlTest, UsesLocalhostWithoutBindAddress) {
+ }
+ 
+ /**
+- * @brief Test that Web UI URLs use the configured IPv4 bind address.
++ * @brief Test that Web UI URLs ignore the bind address, because the Web UI only listens on this computer.
+  */
+-TEST_F(LaunchUiUrlTest, UsesConfiguredIPv4Address) {
++TEST_F(LaunchUiUrlTest, IgnoresBindAddress) {
+   config::sunshine.bind_address = "198.51.100.56";
+ 
+-  EXPECT_EQ(get_launch_ui_url(), "https://198.51.100.56:47990");
+-}
+-
+-/**
+- * @brief Test that Web UI URLs enclose configured IPv6 bind addresses in brackets.
+- */
+-TEST_F(LaunchUiUrlTest, EscapesConfiguredIPv6Address) {
+-  config::sunshine.bind_address = "2001:db8::1";
+-
+-  EXPECT_EQ(get_launch_ui_url("/config"), "https://[2001:db8::1]:47990/config");
++  EXPECT_EQ(get_launch_ui_url("/config"), "https://localhost:47990/config");
+ }
+ 
+ TEST(EntryHandlerTests, LogPublisherDataTest) {
+diff --git a/tests/web/Credentials.test.js b/tests/web/Credentials.test.js
+deleted file mode 100644
+index b94aad0d..00000000
+--- a/tests/web/Credentials.test.js
++++ /dev/null
+@@ -1,143 +0,0 @@
+-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+-
+-vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
+-  default: { template: '<div />' },
+-}))
+-vi.mock('../../src_assets/common/assets/web/NavbarSimple.vue', () => ({
+-  default: { template: '<div />' },
+-}))
+-vi.mock('../../src_assets/common/assets/web/ResourceCard.vue', () => ({
+-  default: { template: '<div />' },
+-}))
+-vi.mock('../../src_assets/common/assets/web/Notification.vue', () => ({
+-  default: { template: '<div />' },
+-}))
+-vi.mock('../../src_assets/common/assets/web/fetch_utils', () => ({
+-  apiFetch: vi.fn(),
+-}))
+-
+-import { apiFetch } from '../../src_assets/common/assets/web/fetch_utils'
+-import Password from '../../src_assets/common/assets/web/Password.vue'
+-import Welcome from '../../src_assets/common/assets/web/Welcome.vue'
+-
+-beforeEach(() => {
+-  vi.resetAllMocks()
+-  vi.useFakeTimers()
+-  vi.stubGlobal('document', { location: { reload: vi.fn() } })
+-})
+-
+-afterEach(() => {
+-  vi.useRealTimers()
+-  vi.unstubAllGlobals()
+-})
+-
+-describe.each([
+-  ['Welcome', Welcome],
+-  ['Password', Password],
+-])('%s credential saving', (_name, component) => {
+-  it('posts credentials and reloads only after the success delay', async () => {
+-    const ctx = component.data()
+-    ctx.error = 'Previous error'
+-    apiFetch.mockResolvedValue({ status: 200, json: async () => ({ status: true }) })
+-
+-    await component.methods.save.call(ctx)
+-
+-    expect(apiFetch).toHaveBeenCalledExactlyOnceWith('./api/password', {
+-      method: 'POST',
+-      headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify(ctx.passwordData),
+-    })
+-    expect(ctx.success).toBe(true)
+-    expect(ctx.error).toBeNull()
+-    vi.advanceTimersByTime(4999)
+-    expect(document.location.reload).not.toHaveBeenCalled()
+-    vi.advanceTimersByTime(1)
+-    expect(document.location.reload).toHaveBeenCalledOnce()
+-  })
+-
+-  it.each([false, 'true'])('displays the API error when status is %s', async status => {
+-    const ctx = component.data()
+-    apiFetch.mockResolvedValue({
+-      status: 200,
+-      json: async () => ({ status, error: 'Invalid credentials' }),
+-    })
+-
+-    await component.methods.save.call(ctx)
+-
+-    expect(ctx.success).toBe(status)
+-    expect(ctx.error).toBe('Invalid credentials')
+-    expect(vi.getTimerCount()).toBe(0)
+-  })
+-
+-  it.each([400, 500])('displays the server error for HTTP %s without parsing JSON', async status => {
+-    const ctx = component.data()
+-    const json = vi.fn()
+-    apiFetch.mockResolvedValue({ status, json })
+-
+-    await component.methods.save.call(ctx)
+-
+-    expect(ctx.error).toBe('Internal Server Error')
+-    expect(ctx.success).toBe(false)
+-    expect(json).not.toHaveBeenCalled()
+-    expect(vi.getTimerCount()).toBe(0)
+-  })
+-
+-  it('waits for the response body before completing', async () => {
+-    const ctx = component.data()
+-    const { promise, resolve } = Promise.withResolvers()
+-    const json = vi.fn(() => promise)
+-    apiFetch.mockResolvedValue({ status: 200, json })
+-    const completed = vi.fn()
+-
+-    const saving = component.methods.save.call(ctx).then(completed)
+-    await vi.waitFor(() => expect(json).toHaveBeenCalledOnce())
+-    expect(completed).not.toHaveBeenCalled()
+-    expect(ctx.success).toBe(false)
+-
+-    resolve({ status: false, error: 'Rejected credentials' })
+-    await saving
+-    expect(completed).toHaveBeenCalledOnce()
+-    expect(ctx.error).toBe('Rejected credentials')
+-  })
+-
+-  it('propagates request failures to the caller', async () => {
+-    const ctx = component.data()
+-    const error = new Error('Network unavailable')
+-    apiFetch.mockRejectedValue(error)
+-
+-    await expect(component.methods.save.call(ctx)).rejects.toBe(error)
+-
+-    expect(ctx.success).toBe(false)
+-    expect(vi.getTimerCount()).toBe(0)
+-  })
+-
+-  it('propagates JSON failures to the caller', async () => {
+-    const ctx = component.data()
+-    const error = new Error('Invalid JSON')
+-    apiFetch.mockResolvedValue({ status: 200, json: vi.fn().mockRejectedValue(error) })
+-
+-    await expect(component.methods.save.call(ctx)).rejects.toBe(error)
+-
+-    expect(ctx.success).toBe(false)
+-    expect(vi.getTimerCount()).toBe(0)
+-  })
+-})
+-
+-it('clears the welcome loading state when the HTTP response arrives', async () => {
+-  const ctx = Welcome.data()
+-  const response = Promise.withResolvers()
+-  const body = Promise.withResolvers()
+-  const json = vi.fn(() => body.promise)
+-  apiFetch.mockReturnValue(response.promise)
+-
+-  const saving = Welcome.methods.save.call(ctx)
+-  expect(ctx.loading).toBe(true)
+-
+-  response.resolve({ status: 200, json })
+-  await vi.waitFor(() => expect(json).toHaveBeenCalledOnce())
+-  expect(ctx.loading).toBe(false)
+-
+-  body.resolve({ status: false, error: 'Invalid credentials' })
+-  await saving
+-  expect(ctx.error).toBe('Invalid credentials')
+-})

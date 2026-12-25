@@ -46,10 +46,12 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Apply reviewed microphone changes
+      - name: Apply our changes (microphone, then settings page without a login)
         shell: bash
         working-directory: .
-        run: ./apply-patch.sh src patches/sunshine-mic.patch
+        run: |
+          ./apply-patch.sh src patches/sunshine-mic.patch
+          ./apply-patch.sh src patches/sunshine-local-ui.patch
 
       # The steps below follow Sunshine's own .github/workflows/ci-windows.yml
       - name: Set up MSYS2
@@ -125,9 +127,9 @@ jobs:
             -DSUNSHINE_PUBLISHER_ISSUE_URL=""
           ninja -C build
 
-      - name: Run microphone and audio tests
+      - name: Run microphone, audio and settings page tests
         working-directory: src/build/tests
-        run: ./test_sunshine.exe --gtest_filter='StreamMicTests.*:WindowsAudioTest.*'
+        run: ./test_sunshine.exe --gtest_filter='StreamMicTests.*:WindowsAudioTest.*:*ConfigHttp*:BrowseDirectoryTest.*:LaunchUiUrlTest.*:ConfigConsistencyTest.*:*Upnp*'
 
       - name: Package
         run: |
