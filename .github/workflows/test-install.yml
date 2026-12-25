@@ -25,6 +25,13 @@ jobs:
           $out = & ([scriptblock]::Create($code)) -Role Client -HostName test-pc -Unattended 6>&1 | Out-String
           $out
           if ($out -notmatch 'No PC called test-pc answers' -or $out -match 'Waiting') { throw 'Did not explain the missing PC' }
+          $out = ./install.ps1 -Role Client -HostName 192.0.2.10 -Unattended 6>&1 | Out-String
+          $out
+          if ($out -notmatch 'on different networks') { throw 'Did not notice the other network' }
+          $free = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress -replace '\d+$', '253'
+          $out = ./install.ps1 -Role Client -HostName $free -Unattended 6>&1 | Out-String
+          $out
+          if ($out -notmatch "at $free, although it is on the same network|$free is on your network, but") { throw 'Did not explain the silent address' }
       - name: Check Moonlight starts and keeps the settings
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\Moonlight-mic"
@@ -158,9 +165,11 @@ jobs:
       - name: Repair a firewall that blocks Sunshine
         run: |
           netsh advfirewall firewall add rule name=blocked dir=in action=block program="$env:ProgramFiles\Sunshine\sunshine.exe" protocol=tcp
+          netsh advfirewall set allprofiles state on
+          netsh advfirewall set allprofiles firewallpolicy blockinboundalways,allowoutbound
           $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String
           $out
-          if ($out -notmatch 'now lets the other PC in') { throw 'The block was not repaired' }
+          if ($out -notmatch 'now lets the other PC in' -or $out -notmatch 'Allowed apps can now receive') { throw 'The block was not repaired' }
       - name: Run it again
         run: |
           $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String

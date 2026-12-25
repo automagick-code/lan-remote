@@ -98,6 +98,14 @@ function Invoke-LanRemoteSetup {
         return $true
     }
 
+    function Test-BlockAll {
+        $fw = New-Object -ComObject HNetCfg.FwPolicy2
+        foreach ($type in 1, 2, 4) {
+            if (($fw.CurrentProfileTypes -band $type) -and $fw.FirewallEnabled($type) -and $fw.BlockAllInboundTraffic($type)) { return $true }
+        }
+        return $false
+    }
+
     function Repair-SunshineFirewall([string] $Exe) {
         if (Test-SunshineFirewall $Exe) { Good 'Windows Firewall lets the other PC in' }
         else {
@@ -109,13 +117,12 @@ function Invoke-LanRemoteSetup {
             else { Note "Windows Firewall still blocks Sunshine. In Windows Security, open 'Allow an app through firewall' and allow $Exe" }
         }
 
-        $fw = New-Object -ComObject HNetCfg.FwPolicy2
-        foreach ($type in 1, 2, 4) {
-            if (($fw.CurrentProfileTypes -band $type) -and $fw.FirewallEnabled($type) -and $fw.BlockAllInboundTraffic($type)) {
-                Note 'Windows Firewall is set to block ALL incoming connections, so the other PC cannot connect.'
-                Note 'In Windows Security > Firewall, open the network marked active and untick that box.'
-                break
-            }
+        if (Test-BlockAll) {
+            Note 'Windows Firewall is set to block ALL incoming connections on this network, even from allowed apps.'
+            $answer = if ($Unattended) { 'y' } else { Read-Host '    Let allowed apps like Sunshine through? Everything else stays blocked. (Y/n)' }
+            if ($answer -notmatch '^\s*n') { $null = Invoke-Elevated 'netsh.exe' 'advfirewall set currentprofile firewallpolicy blockinbound,allowoutbound' $StateDir }
+            if (Test-BlockAll) { Note 'It is still on, so the other PC cannot connect. In Windows Security > Firewall, open the active network and untick it.' }
+            else { Good 'Allowed apps can now receive connections' }
         }
         $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue)
         if ($other) { Note "$($other[0].displayName) has its own firewall. If the other PC can't connect, allow Sunshine there too." }
@@ -134,6 +141,15 @@ function Invoke-LanRemoteSetup {
     function Get-LanAddress {
         $vpn = @(Get-Vpn).ifIndex
         Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -notin $vpn -and $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' }
+    }
+
+    function Test-SameNetwork([string] $Address) {
+        $bits = { param($ip) $b = ([Net.IPAddress]$ip).GetAddressBytes(); [Array]::Reverse($b); [BitConverter]::ToUInt32($b, 0) }
+        foreach ($m in @(Get-LanAddress)) {
+            $size = [math]::Pow(2, 32 - $m.PrefixLength)
+            if ([math]::Floor((& $bits $Address) / $size) -eq [math]::Floor((& $bits $m.IPAddress) / $size)) { return $true }
+        }
+        return $false
     }
 
     function Test-Port([string[]] $Addresses, [int] $Port, [int] $WaitMs) {
@@ -198,21 +214,26 @@ function Invoke-LanRemoteSetup {
     function Show-WhyNot([string] $Name) {
         $target = if ($Name) { Get-Target $Name }
         $ips = @(if ($target) { $target.Addresses })
+        $mine = @(Get-LanAddress).IPAddress -join ' or '
         # Windows remembers the network card of every PC it has just reached, even if that PC refused to talk
         $near = @(if ($ips) { Get-NetNeighbor -IPAddress $ips -ErrorAction SilentlyContinue | Where-Object { $_.State -in 'Reachable', 'Stale', 'Delay', 'Probe' } })
         if ($near) {
             Note "$Name is on your network, but it isn't letting this PC reach Sunshine."
             Info 'Run this installer again on that PC. It repairs Windows Firewall and tells you about anything else in the way.'
+            Info 'If that PC has already passed that check, the cause is a VPN or security app on this PC.'
+        }
+        elseif ($ips -and -not @($ips | Where-Object { Test-SameNetwork $_ })) {
+            Note "The two PCs are on different networks: this one is $mine and the other is $($ips -join ' or ')."
+            Info 'Connect both to the same Wi-Fi or router, not a guest network or a second router.'
+        }
+        elseif ($ips) {
+            Note "Nothing answers at $($ips -join ' or '), although it is on the same network as this PC ($mine)."
+            Info 'Either the other PC is asleep, or the Wi-Fi keeps its devices apart. That is normal for guest Wi-Fi, and'
+            Info "routers call it 'AP isolation' or 'client isolation'. An Ethernet cable between the two PCs also gets around it."
         }
         else {
-            if ($ips) { Note "Nothing answers at $($ips -join ' or ')." }
-            elseif ($Name) { Note "No PC called $Name answers on this network." }
-            else { Note 'No PC with Sunshine answers on this network.' }
-            Info 'Check that:'
-            Info '  - the other PC is on and awake, with the Sunshine icon near its clock'
-            Info '  - both PCs are on the same network, and it is not a guest Wi-Fi'
-            Info '  - this installer was run on the other PC too. It repairs the firewall there'
-            Info "This PC's own address is $(@(Get-LanAddress).IPAddress -join ' or '). The other PC's should start the same way."
+            if ($Name) { Note "No PC called $Name answers on this network." } else { Note 'No PC with Sunshine answers on this network.' }
+            Info "This PC is $mine. Check that the other PC is awake, on the same network, and shows an address that starts the same way."
         }
         Show-Vpn
     }
