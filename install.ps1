@@ -142,7 +142,9 @@ function Invoke-LanRemoteSetup {
     function Get-SunshinePc([string] $Address, [int] $Port) {
         # Sunshine tells anyone its name here; nothing else is possible without pairing
         try {
-            $info = [xml](Invoke-WebRequest "http://${Address}:$Port/serverinfo" -UseBasicParsing -TimeoutSec 5).Content
+            $text = (Invoke-WebRequest "http://${Address}:$Port/serverinfo" -UseBasicParsing -TimeoutSec 5).Content
+            if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }   # Sunshine doesn't say it is text
+            $info = [xml]$text
             if ($info.root.hostname) { return [pscustomobject]@{ Name = $info.root.hostname; Address = $Address; Port = $Port } }
         } catch { }
     }
