@@ -205,6 +205,7 @@ namespace LanRemote {
     }
 
     if ($Action -eq 'Remove') {
+        if (-not @([LanRemote.Screens]::Active() | Where-Object { -not $_.Virtual })) { throw 'Connect a monitor first. Without one, removing the virtual screen would leave this PC with no picture.' }
         Step 'Removing the virtual screen'
         Remove-VirtualScreen
         Good 'Removed. This PC needs a monitor again to show a picture.'

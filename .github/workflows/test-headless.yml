@@ -97,14 +97,26 @@ jobs:
             [T.Win]::mouse_event(1, 1, 1, 0, [UIntPtr]::Zero)
             Start-Sleep 3
             $p = [Windows.Forms.Cursor]::Position
-            # CopyFromScreen leaves out the real pointer, so a pointer in this picture came through the stream
-            $b = New-Object Drawing.Bitmap $s.Width, $s.Height
-            [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
-            New-Item -ItemType Directory -Force shots | Out-Null
-            $b.Save("$PWD\shots\$name.png")
             "${name}: screens in use: $(Screens); size $($s.Width)x$($s.Height); mouse put at $x,$y, stream moved it to $($p.X),$($p.Y)"
             Get-Content $log -Tail 400 | Select-String 'Capture size|Desktop resolution|Device Name|Output Name|Reinit|error|fatal|Couldn|CLIENT' | Select-Object -Last 14 | ForEach-Object { "    $($_.Line)" }
-            if ([Math]::Abs($p.X - $x) + [Math]::Abs($p.Y - $y) -lt 40) { "PROBLEM ${name}: the mouse did not move the PC's pointer" }
+            if ([Math]::Abs($p.X - $x) + [Math]::Abs($p.Y - $y) -lt 40) { throw "${name}: the mouse did not move the PC's pointer" }
+          }
+          # CopyFromScreen leaves out the real pointer, so a pointer in this picture came through the stream.
+          # With the window in the middle, the stream maps the middle to itself and the pointer stays there.
+          function Show-Pointer {
+            $m = Get-Process Moonlight | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
+            $s = [Windows.Forms.SystemInformation]::PrimaryMonitorSize
+            $null = [T.Win]::MoveWindow($m.MainWindowHandle, $s.Width * 0.2, $s.Height * 0.2, $s.Width * 0.6, $s.Height * 0.6, $true)
+            Start-Sleep 2
+            $null = [T.Win]::SetCursorPos($s.Width / 2, $s.Height / 2)
+            Start-Sleep 3
+            "pointer at $([Windows.Forms.Cursor]::Position)"
+            $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+            [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+            $small = New-Object Drawing.Bitmap $b, 960, 540
+            $stream = New-Object IO.MemoryStream
+            $small.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+            "PICTURE $([Convert]::ToBase64String($stream.ToArray()))"
           }
           function Real { Get-PnpDevice -Class Display | Where-Object { $_.HardwareID -notcontains 'Root\MttVDD' } }
           function Unplug { Real | ForEach-Object { $null = pnputil /disable-device $_.InstanceId } }
@@ -121,7 +133,10 @@ jobs:
           Unplug
           Start-Sleep 12
           Test-Stream 'pulled-while-connected'
+          Show-Pointer
           if ((Screens) -ne 'virtual screen') { throw 'No fallback to the virtual screen' }
+          $refused = try { ./headless.ps1 -Action Remove -Unattended; $false } catch { $true }
+          if (-not $refused -or (Screens) -ne 'virtual screen') { throw 'Removed the only screen' }
           "Reconnecting with no monitor"
           Connect
           Test-Stream 'reconnected-without-monitor'
@@ -147,8 +162,3 @@ jobs:
           if (Get-ChildItem Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -match SignPath) { throw 'Publisher left behind' }
           if (Test-Path "$env:ProgramFiles\lan-remote\virtual-screen") { throw 'Folder left behind' }
           $global:LASTEXITCODE = 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: always()
-        with:
-          name: shots
-          path: shots
