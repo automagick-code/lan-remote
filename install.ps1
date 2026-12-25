@@ -85,6 +85,147 @@ function Invoke-LanRemoteSetup {
         Note "The virtual cable isn't showing up yet (setup code $code). Restart this PC, then run this installer again."
     }
 
+    function Test-SunshineFirewall([string] $Exe) {
+        # Ready when Sunshine may receive TCP and UDP on the network in use now. A block rule beats an allow rule,
+        # and Windows adds one when someone clicks Cancel on its "allow this app" question.
+        $fw = New-Object -ComObject HNetCfg.FwPolicy2
+        $now = $fw.CurrentProfileTypes
+        $rules = @($fw.Rules | Where-Object { $_.ApplicationName -and [Environment]::ExpandEnvironmentVariables($_.ApplicationName) -eq $Exe -and $_.Direction -eq 1 -and $_.Enabled -and ($_.Profiles -band $now) })
+        if ($rules | Where-Object { $_.Action -eq 0 }) { return $false }
+        foreach ($protocol in 6, 17) {
+            if (-not ($rules | Where-Object { $_.Protocol -in $protocol, 256 -and ($_.Profiles -band $now) -eq $now })) { return $false }
+        }
+        return $true
+    }
+
+    function Repair-SunshineFirewall([string] $Exe) {
+        if (Test-SunshineFirewall $Exe) { Good 'Windows Firewall lets the other PC in' }
+        else {
+            Info 'Windows Firewall is blocking Sunshine, so fixing its rules'
+            $netsh = 'netsh advfirewall firewall'
+            $add = "$netsh add rule name=Sunshine dir=in action=allow program=`"$Exe`" enable=yes profile=any protocol"
+            $null = Invoke-Elevated 'cmd.exe' "/c `"$netsh delete rule name=all program=`"$Exe`" & $add=tcp & $add=udp`"" $StateDir
+            if (Test-SunshineFirewall $Exe) { Good 'Windows Firewall now lets the other PC in' }
+            else { Note "Windows Firewall still blocks Sunshine. In Windows Security, open 'Allow an app through firewall' and allow $Exe" }
+        }
+
+        $fw = New-Object -ComObject HNetCfg.FwPolicy2
+        foreach ($type in 1, 2, 4) {
+            if (($fw.CurrentProfileTypes -band $type) -and $fw.FirewallEnabled($type) -and $fw.BlockAllInboundTraffic($type)) {
+                Note 'Windows Firewall is set to block ALL incoming connections, so the other PC cannot connect.'
+                Note 'In Windows Security > Firewall, open the network marked active and untick that box.'
+                break
+            }
+        }
+        $other = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue)
+        if ($other) { Note "$($other[0].displayName) has its own firewall. If the other PC can't connect, allow Sunshine there too." }
+    }
+
+    function Get-LanAddress {
+        Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' }
+    }
+
+    function Test-Port([string[]] $Addresses, [int] $Port, [int] $WaitMs) {
+        # Tries every address at the same time and returns the ones that answer
+        $tries = foreach ($a in $Addresses) {
+            $tcp = New-Object Net.Sockets.TcpClient
+            [pscustomobject]@{ Address = $a; Tcp = $tcp; Task = $tcp.ConnectAsync($a, $Port) }
+        }
+        $until = (Get-Date).AddMilliseconds($WaitMs)
+        while ((Get-Date) -lt $until -and @($tries | Where-Object { -not $_.Task.IsCompleted }).Count) { Start-Sleep -Milliseconds 50 }
+        foreach ($t in $tries) {
+            if ($t.Task.Status -eq 'RanToCompletion') { $t.Address }
+            $t.Tcp.Close()
+        }
+    }
+
+    function Get-SunshinePc([string] $Address, [int] $Port) {
+        # Sunshine tells anyone its name here; nothing else is possible without pairing
+        try {
+            $info = [xml](Invoke-WebRequest "http://${Address}:$Port/serverinfo" -UseBasicParsing -TimeoutSec 5).Content
+            if ($info.root.hostname) { return [pscustomobject]@{ Name = $info.root.hostname; Address = $Address; Port = $Port } }
+        } catch { }
+    }
+
+    function Find-SunshinePc([switch] $IncludeThisPc) {
+        $mine = @(Get-LanAddress)
+        $all = foreach ($m in $mine) {
+            $base = $m.IPAddress -replace '\.\d+$', ''   # The 254 addresses next to ours, which covers home networks
+            1..254 | ForEach-Object { "$base.$_" }
+        }
+        $all = @($all | Select-Object -Unique | Where-Object { $IncludeThisPc -or $_ -notin $mine.IPAddress })
+        if ($all) { Test-Port $all 47989 2500 | ForEach-Object { Get-SunshinePc $_ 47989 } }
+    }
+
+    function Resolve-SunshinePc([string] $Name) {
+        # Returns the PC, or explains what is wrong and returns nothing
+        $target, $port = $Name -split ':'
+        if (-not $port) { $port = 47989 }
+        $isAddress = $target -match '^\d+\.\d+\.\d+\.\d+$'
+        $ips = @(if ($isAddress) { $target } else {
+            foreach ($n in $target, "$target.local") {
+                try { [Net.Dns]::GetHostAddresses($n) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.ToString() } } catch { }
+            }
+        }) | Select-Object -Unique
+        foreach ($ip in @(if ($ips) { Test-Port $ips $port 4000 })) {
+            $pc = Get-SunshinePc $ip $port
+            if ($pc) { return $pc }
+        }
+
+        if (-not $isAddress) {
+            Info "$target didn't answer by name, so looking for it on your network"
+            $pc = Find-SunshinePc | Where-Object { $_.Name -eq $target } | Select-Object -First 1
+            if ($pc) { return $pc }
+        }
+
+        if ($ips) { Note "Found $target at $($ips -join ', '), but Sunshine isn't answering there." }
+        else { Note "No PC called $target answers on this network." }
+        Show-ConnectionHelp
+    }
+
+    function Show-ConnectionHelp {
+        Info 'Check that:'
+        Info '  - the other PC is on and awake, with the Sunshine icon near its clock'
+        Info '  - both PCs are on the same network (not a guest Wi-Fi), with any VPN turned off on both'
+        Info '  - this installer was run on the other PC too. Run it again there: it checks the firewall'
+        Info "This PC's own address is $(@(Get-LanAddress).IPAddress -join ' or '). The other PC's should start the same way."
+    }
+
+    function Select-SunshinePc([string] $Name) {
+        while ($true) {
+            if ($Name) {
+                if ($Name -notmatch '^[A-Za-z0-9._-]+(:\d+)?$') { Note "'$Name' doesn't look like a PC name or IP address." }
+                else {
+                    $pc = Resolve-SunshinePc $Name
+                    if ($pc) { return $pc }
+                }
+            }
+            else {
+                Info 'Looking for the PC you want to control'
+                $found = @(Find-SunshinePc)
+                if ($found.Count -eq 1) { return $found[0] }
+                if ($found) { Info "Found several: $(($found | ForEach-Object { "$($_.Name) ($($_.Address))" }) -join ', ')" }
+                else { Note 'No PC with Sunshine answers on this network.'; Show-ConnectionHelp }
+            }
+            if ($Unattended) { return }
+            Write-Host ''
+            $Name = (Read-Host "    Type the other PC's name or IP address, press Enter to look again, or type skip").Trim()
+            if ($Name -eq 'skip') { return }
+        }
+    }
+
+    function Test-Paired([string] $Ini, [string] $Name) {
+        if (-not (Test-Path $Ini)) { return $false }
+        $lines = @(Get-Content $Ini)
+        foreach ($l in $lines) {
+            if ($l -match '^(\d+)\\hostname=(.+)$' -and $Matches[2] -eq $Name) {
+                $n = $Matches[1]
+                if ($lines -match "^$n\\srvcert=.*BEGIN CERTIFICATE") { return $true }
+            }
+        }
+        return $false
+    }
+
     function Install-HostPc {
         Step 'Virtual microphone'
         $mic = Get-VirtualMic
@@ -123,13 +264,14 @@ function Invoke-LanRemoteSetup {
         }
         if ($up) { Good 'Running' } else { Note 'Sunshine is not answering yet. Restart this PC, then open Sunshine from the Start menu.' }
 
-        $ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' } | ForEach-Object { $_.IPAddress }
+        Repair-SunshineFirewall $exe
+        $ips = @(Get-LanAddress).IPAddress
 
         Step 'What is left for you on this PC'
         Info '1. Sunshine''s settings open in their own window. The first time, Edge warns about the'
         Info '   certificate: click Advanced, then Continue. There is no login, and other PCs cannot'
         Info '   open the settings. Later, open them from the Sunshine icon near the clock.'
-        Info '2. Run this same command on the other PC. When it asks for this PC, enter:'
+        Info '2. Run this same command on the other PC. It looks for this PC by itself. If it asks, enter:'
         Write-Host "         $env:COMPUTERNAME" -ForegroundColor White -NoNewline
         Write-Host "   (or $($ips -join ' or '))"
         Info '3. Type the PIN it shows you into the PIN page of that window.'
@@ -177,30 +319,38 @@ function Invoke-LanRemoteSetup {
 
         $desktop = [Environment]::GetFolderPath('Desktop')
         New-Shortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'Moonlight (mic).lnk') $exe ''
-        if (-not $HostName -and -not $Unattended) {
-            Write-Host ''
-            $HostName = (Read-Host '    Name or IP address of the PC you want to control (Enter to skip)').Trim()
-        }
-        if ($HostName -and $HostName -notmatch '^[A-Za-z0-9._:-]+$') { throw "'$HostName' doesn't look like a PC name or IP address." }
-
-        if (-not $HostName) {
+        Step 'The PC you want to control'
+        $pc = Select-SunshinePc $HostName
+        if (-not $pc) {
             New-Shortcut (Join-Path $desktop 'Moonlight (mic).lnk') $exe ''
             Good 'Added Moonlight to your desktop'
-            Step 'What is left for you on this PC'
-            Info 'Open Moonlight, click the other PC, and type the PIN it shows into Sunshine there.'
+            Note 'Not connected to another PC yet. Run this installer again when the other PC is ready.'
             return
         }
+        Good "Found $($pc.Name) at $($pc.Address), and Sunshine is answering"
+        $HostName = $pc.Name
 
-        New-Shortcut (Join-Path $desktop "Control $($HostName -replace ':', '-').lnk") $exe "stream $HostName Desktop"
+        New-Shortcut (Join-Path $desktop "Control $HostName.lnk") $exe "stream $HostName Desktop"
         Good "Added 'Control $HostName' to your desktop"
-        if ($Unattended) { return }
 
         Step 'Pairing (only needed once)'
-        $pin = '{0:D4}' -f (Get-Random -Minimum 0 -Maximum 10000)
-        Info "On $HostName, open Sunshine from the icon near the clock, go to the PIN page and enter:"
-        Write-Host "`n         $pin`n" -ForegroundColor White
-        Start-Process -FilePath $exe -ArgumentList "pair $HostName --pin $pin" -WorkingDirectory $dir
-        Info "Then double-click 'Control $HostName' on your desktop."
+        if (Test-Paired $ini $HostName) { Good "Already paired with $HostName" }
+        else {
+            $pin = '{0:D4}' -f (Get-Random -Minimum 0 -Maximum 10000)
+            $address = if ($pc.Port -eq 47989) { $pc.Address } else { "$($pc.Address):$($pc.Port)" }
+            $moonlight = Start-Process -FilePath $exe -ArgumentList "pair $address --pin $pin" -WorkingDirectory $dir -PassThru
+            Info "On $HostName, open Sunshine from the icon near the clock, go to the PIN page and enter:"
+            Write-Host "`n         $pin`n" -ForegroundColor White
+            Info 'It works for 5 minutes. Leave the Moonlight window open. Waiting...'
+            while (-not $moonlight.HasExited -and -not (Test-Paired $ini $HostName)) { Start-Sleep -Seconds 1 }
+            Start-Sleep -Seconds 1
+            if (-not (Test-Paired $ini $HostName)) {
+                Note 'Pairing did not finish. Run this installer again to get a new PIN.'
+                return
+            }
+            Good "Paired with $HostName"
+        }
+        Info "Double-click 'Control $HostName' on your desktop."
         Info 'Ctrl+Alt+Shift+Z frees your mouse. Ctrl+Alt+Shift+Q disconnects.'
         Info 'Ctrl+Alt+Shift+N mutes your microphone.'
     }

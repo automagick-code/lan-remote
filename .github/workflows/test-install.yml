@@ -19,16 +19,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Install the way the README does
+      - name: Install the way the README does, with no other PC around
         run: |
           $code = Invoke-RestMethod "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/install.ps1"
-          & ([scriptblock]::Create($code)) -Role Client -HostName test-pc -Unattended
+          $out = & ([scriptblock]::Create($code)) -Role Client -HostName test-pc -Unattended 6>&1 | Out-String
+          $out
+          if ($out -notmatch 'No PC called test-pc answers' -or $out -match 'Waiting') { throw 'Did not explain the missing PC' }
       - name: Check Moonlight starts and keeps the settings
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\Moonlight-mic"
-          $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Control test-pc.lnk")
-          "$($s.TargetPath) | $($s.Arguments) | $($s.WorkingDirectory)"
-          if ($s.TargetPath -ne "$dir\Moonlight.exe" -or $s.Arguments -ne 'stream test-pc Desktop') { throw 'Wrong shortcut' }
           $p = Start-Process "$dir\Moonlight.exe" -WorkingDirectory $dir -PassThru
           Start-Sleep 15
           if ($p.HasExited) { throw "Moonlight exited with $($p.ExitCode)" }
@@ -116,8 +115,50 @@ jobs:
           }
           $global:LASTEXITCODE = 0
           if (-not (Select-String 'System tray created' "$dir\config\sunshine.log")) { throw 'No tray icon' }
+      - name: Find this PC, pair with it and connect, using the client installer
+        timeout-minutes: 5
+        run: |
+          # Loads only the installer's functions, to try the network search. It normally skips the PC it runs on.
+          $ast = [Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$null)
+          $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Get-LanAddress', 'Test-Port', 'Get-SunshinePc', 'Find-SunshinePc' }, $true) | ForEach-Object { Invoke-Expression $_.Extent.Text }
+          $time = Measure-Command { $found = @(Find-SunshinePc -IncludeThisPc) }
+          "Search took $([int]$time.TotalSeconds) s and found: $($found.Name)"
+          if ($found.Name -notcontains $env:COMPUTERNAME) { throw 'The network search did not find Sunshine' }
+
+          # Plays the person who types the PIN into Sunshine's page
+          $person = Start-Job {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep 1
+              $cmd = (Get-CimInstance Win32_Process -Filter "Name='Moonlight.exe'").CommandLine
+              $waiting = (curl.exe -sk https://localhost:47990/api/pin | Out-String)
+              if ("$cmd" -match '--pin (\d{4})' -and $waiting -match '"id":\s*"([0-9a-f]+)"') {
+                "after $i s: $waiting"
+                @{ pairing_id = $Matches[1]; pin = ([regex]::Match("$cmd", '--pin (\d{4})')).Groups[1].Value; name = 'test' } | ConvertTo-Json -Compress | Set-Content "$env:TEMP\pin.json" -Encoding Ascii
+                return (curl.exe -sk -H 'Content-Type: application/json' --data "@$env:TEMP\pin.json" https://localhost:47990/api/pin)
+              }
+            }
+            "nothing was waiting: $waiting / $cmd"
+          }
+          $out = ./install.ps1 -Role Client -HostName $env:COMPUTERNAME 6>&1 | Out-String
+          $out
+          Receive-Job $person -Wait
+          if ($out -notmatch 'Paired with') { throw 'Pairing failed' }
+          Get-Process Moonlight -ErrorAction SilentlyContinue | Stop-Process -Force
+          $out = ./install.ps1 -Role Client -HostName $env:COMPUTERNAME 6>&1 | Out-String
+          if ($out -notmatch 'Already paired with') { $out; throw 'Did not notice the pairing' }
+
+          $lnk = "$([Environment]::GetFolderPath('Desktop'))\Control $env:COMPUTERNAME.lnk"
+          Start-Process $lnk
+          Start-Sleep 25
+          Get-Content "$env:ProgramFiles\Sunshine\config\sunshine.log" -Tail 60
+      - name: Repair a firewall that blocks Sunshine
+        run: |
+          netsh advfirewall firewall add rule name=blocked dir=in action=block program="$env:ProgramFiles\Sunshine\sunshine.exe" protocol=tcp
+          $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String
+          $out
+          if ($out -notmatch 'now lets the other PC in') { throw 'The block was not repaired' }
       - name: Run it again
         run: |
           $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String
           $out
-          if (([regex]::Matches($out, 'Already here')).Count -ne 2) { throw 'Second run was not a no-op' }
+          if (([regex]::Matches($out, 'Already here')).Count -ne 2 -or $out -notmatch 'Firewall lets the other PC in') { throw 'Second run was not a no-op' }
