@@ -216,6 +216,7 @@ function Invoke-LanRemoteSetup {
     Step 'This PC'
     if ([Environment]::OSVersion.Version.Major -lt 10 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This needs 64-bit Windows 10 or 11 on an Intel or AMD PC, in the normal 64-bit PowerShell.' }
     if ([Environment]::OSVersion.Version.Build -lt 22000) { Note 'This is Windows 10. Sunshine only promises support for Windows 11, so it may not work fully.' }
+    if (-not $Release) { $Release = 'build-2' }   # build-3 has a bug: Sunshine restarts when you disconnect
     if (-not $Release) {
         # The "latest" address redirects to the newest release, whose name is the last part
         $page = (Invoke-WebRequest "https://github.com/$Repo/releases/latest" -UseBasicParsing).BaseResponse
