@@ -168,3 +168,16 @@ jobs:
           if (Get-ChildItem Cert:\LocalMachine\TrustedPublisher | Where-Object Subject -match SignPath) { throw 'Publisher left behind' }
           if (Test-Path "$env:ProgramFiles\lan-remote\virtual-screen") { throw 'Folder left behind' }
           $global:LASTEXITCODE = 0
+      - name: Show what happened
+        if: failure()
+        run: |
+          Get-Content "$env:ProgramFiles\Sunshine\config\sunshine.log" | Select-String -NotMatch '^\S[^\[]*\s+: |Primary|White Point|nits|Desktop |Display refresh|Requested frame|HAGS|GPU priority' | Select-Object -Last 120 | ForEach-Object Line
+          '=== Moonlight'
+          Get-ChildItem $env:TEMP, "$env:LOCALAPPDATA\Programs\Moonlight-mic" -Filter 'Moonlight-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content | Select-Object -First 80
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $s = [Windows.Forms.SystemInformation]::PrimaryMonitorSize
+          $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+          [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $m = New-Object IO.MemoryStream
+          (New-Object Drawing.Bitmap $b, 960, 540).Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+          "PICTURE $([Convert]::ToBase64String($m.ToArray()))"
