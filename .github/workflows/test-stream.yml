@@ -44,7 +44,7 @@ jobs:
           gh run download $env:MOONLIGHT_RUN -n Moonlight-mic -D moonlight
           $ProgressPreference = 'SilentlyContinue'
           # Over the previous release, the way an update does it
-          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Sunshine-mic-installer.msi" -OutFile previous.msi -UseBasicParsing
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/download/build-2/Sunshine-mic-installer.msi" -OutFile previous.msi -UseBasicParsing
           foreach ($msi in "$PWD\previous.msi", "$PWD\sunshine\Sunshine-mic-installer.msi") {
             $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$msi.log`"" -Wait -PassThru
             "msiexec: $($p.ExitCode), sunshine.exe $((Get-FileHash "$env:SUN\sunshine.exe").Hash)"
@@ -65,7 +65,7 @@ jobs:
           Set-Content $ini -Encoding Ascii '[General]', 'windowmode=2', 'mouseacceleration=true', 'width=1280', 'height=720'
           Get-Item "$env:SUN\tools\lan-clipboard.exe" | Format-List Name, Length
       - name: Pair and connect with the real helper
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           $log = "$env:SUN\config\sunshine.log"
           for ($i = 0; $i -lt 30 -and (curl.exe -sk -o NUL -w '%{http_code}' https://localhost:47990/api/config) -ne '200'; $i++) { Start-Sleep 2 }
@@ -95,13 +95,38 @@ jobs:
           if ($owner -ne $env:USERNAME) { throw 'The helper runs as the wrong user' }
 
           'Killing the helper: the connection should come back'
+          $before = (Get-Process sunshine).Id
           Stop-Process -Id $helper.ProcessId -Force
           Start-Sleep 8
+          "Sunshine process before: $before, after: $((Get-Process sunshine).Id)"
+          if ((Get-Process sunshine).Id -ne $before) { throw 'Sunshine restarted' }
           $again = Get-Process lan-clipboard -ErrorAction SilentlyContinue
           if (@($again).Count -ne 1) { throw 'The helper did not come back' }
           Get-Process Moonlight | Stop-Process -Force
           Start-Sleep 5
           if (Get-Process lan-clipboard -ErrorAction SilentlyContinue) { throw 'The helper outlived the connection' }
+
+          'Connecting again, twice'
+          foreach ($i in 1, 2) {
+            Start-Process "$env:MOONDIR\Moonlight.exe" -ArgumentList "stream $env:COMPUTERNAME Desktop" -WorkingDirectory $env:MOONDIR
+            Start-Sleep 15
+            if (@(Get-Process lan-clipboard -ErrorAction SilentlyContinue).Count -ne 1) { throw 'The helper did not start again' }
+            if ($i -eq 1) { Get-Process Moonlight | Stop-Process -Force; Start-Sleep 3 }
+          }
+          if ((Get-Process sunshine).Id -ne $before) { throw 'Sunshine restarted' }
+          $time = Measure-Command { Restart-Service SunshineService -Force }
+          "Restarting Sunshine while connected took $([int]$time.TotalSeconds) s"
+          if ($time.TotalSeconds -gt 20) { throw 'Sunshine was slow to stop' }
+          # Moonlight ends the session when Sunshine shuts down, so connect again as a person would
+          Start-Sleep 10
+          Get-Process Moonlight -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Process "$env:MOONDIR\Moonlight.exe" -ArgumentList "stream $env:COMPUTERNAME Desktop" -WorkingDirectory $env:MOONDIR
+          for ($i = 0; $i -lt 30 -and -not (Get-Process lan-clipboard -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+          if ($i -eq 30) { throw 'The clipboard did not come back after restarting Sunshine' }
+          "The clipboard came back after $i s"
+          Get-Process Moonlight | Stop-Process -Force
+          Start-Sleep 3
+          if (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -ErrorAction SilentlyContinue | Where-Object Message -match 'sunshine|lan-clipboard|moonlight') { throw 'Something crashed' }
           Select-String 'clipboard' $log | Select-Object -Last 6 | ForEach-Object Line
           $global:LASTEXITCODE = 0
       - name: Test through the connection

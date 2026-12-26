@@ -24,7 +24,7 @@ index 27a33d4b..997ba324 100644
  # Mandatory scripts
  install(FILES
 diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
-index 7601cb89..e85837bc 100644
+index 7601cb89..67b9b166 100644
 --- a/src/nvhttp.cpp
 +++ b/src/nvhttp.cpp
 @@ -40,6 +40,9 @@
@@ -45,7 +45,7 @@ index 7601cb89..e85837bc 100644
 +    // Requests only get here after their client certificate was verified
 +    https_server.on_upgrade = [&https_server](auto &socket, auto request) {
 +      if (request->path == "/lan-clipboard"sv) {
-+        platf::clipboard::attach(std::move(socket), https_server.io_service);
++        platf::clipboard::attach(std::shared_ptr {std::move(socket)}, https_server.io_service);
 +      }
 +    };
 +#endif
@@ -65,7 +65,7 @@ index 7601cb89..e85837bc 100644
      tcp.join();
 diff --git a/src/platform/windows/clipboard.cpp b/src/platform/windows/clipboard.cpp
 new file mode 100644
-index 00000000..f6ab80dd
+index 00000000..ec466da6
 --- /dev/null
 +++ b/src/platform/windows/clipboard.cpp
 @@ -0,0 +1,283 @@
@@ -206,7 +206,7 @@ index 00000000..f6ab80dd
 +     */
 +    class relay_t: public std::enable_shared_from_this<relay_t> {
 +    public:
-+      relay_t(std::unique_ptr<socket_t> socket, std::shared_ptr<asio::io_context> io):
++      relay_t(std::shared_ptr<socket_t> socket, std::shared_ptr<asio::io_context> io):
 +          io {std::move(io)},
 +          socket {std::move(socket)} {
 +      }
@@ -315,7 +315,7 @@ index 00000000..f6ab80dd
 +      }
 +
 +      std::shared_ptr<asio::io_context> io;
-+      std::unique_ptr<socket_t> socket;
++      std::shared_ptr<socket_t> socket;
 +      std::atomic<bool> closing {false};
 +    };
 +
@@ -324,7 +324,7 @@ index 00000000..f6ab80dd
 +    std::thread current_thread;  ///< Runs it.
 +  }  // namespace
 +
-+  void attach(std::unique_ptr<socket_t> socket, std::shared_ptr<asio::io_context> io) {
++  void attach(std::shared_ptr<socket_t> socket, std::shared_ptr<asio::io_context> io) {
 +    boost::system::error_code ignored;
 +    socket->lowest_layer().set_option(asio::socket_base::keep_alive(true), ignored);
 +
@@ -354,7 +354,7 @@ index 00000000..f6ab80dd
 +}  // namespace platf::clipboard
 diff --git a/src/platform/windows/clipboard.h b/src/platform/windows/clipboard.h
 new file mode 100644
-index 00000000..9298d6b7
+index 00000000..14a7dd0f
 --- /dev/null
 +++ b/src/platform/windows/clipboard.h
 @@ -0,0 +1,33 @@
@@ -381,10 +381,10 @@ index 00000000..9298d6b7
 +   * @brief Take over a verified client's connection and connect it to a clipboard helper running as the signed-in user.
 +   * @details Replaces any earlier connection. Answers with an error if nobody is signed in, so the client can try again later.
 +   *
-+   * @param socket The client's connection.
++   * @param socket The client's connection. Shared, because only that remembers how to delete the derived type it really is.
 +   * @param io The event loop that the connection belongs to. Must be run by a single thread.
 +   */
-+  void attach(std::unique_ptr<socket_t> socket, std::shared_ptr<boost::asio::io_context> io);
++  void attach(std::shared_ptr<socket_t> socket, std::shared_ptr<boost::asio::io_context> io);
 +
 +  /**
 +   * @brief End the current connection, if any, and wait for its helper to finish.
