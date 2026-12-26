@@ -80,6 +80,8 @@ jobs:
           }
           Start-Sleep 5
           Get-Process Moonlight | Stop-Process -Force
+          $null = New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\sunshine.exe' -Force
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\sunshine.exe' DumpFolder C:\dumps
           'a client without a paired certificate gets:'
           curl.exe -sk -m 5 -H 'Upgrade: lan-clipboard' -H 'Connection: Upgrade' https://localhost:47984/lan-clipboard
 
@@ -95,8 +97,14 @@ jobs:
           if ($owner -ne $env:USERNAME) { throw 'The helper runs as the wrong user' }
 
           'Killing the helper: the connection should come back'
+          $before = (Get-Process sunshine).Id
           Stop-Process -Id $helper.ProcessId -Force
           Start-Sleep 8
+          "Sunshine process before: $before, after: $((Get-Process sunshine).Id)"
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object Message
+          $dump = Get-ChildItem C:\dumps -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($dump) { & "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -z $dump.FullName -c '.ecxr; k 40; ~*k 12; lm m sunshine; q' }
+          if ((Get-Process sunshine).Id -ne $before) { throw 'Sunshine restarted' }
           $again = Get-Process lan-clipboard -ErrorAction SilentlyContinue
           if (@($again).Count -ne 1) { throw 'The helper did not come back' }
           Get-Process Moonlight | Stop-Process -Force
