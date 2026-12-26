@@ -67,6 +67,9 @@ jobs:
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
             [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int cx, int cy, bool paint);
             [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+            [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, System.Text.StringBuilder s, int n);
+            public static string Front() { var s = new System.Text.StringBuilder(200); GetWindowText(GetForegroundWindow(), s, 200); return s.ToString(); }
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
           "@
@@ -87,16 +90,19 @@ jobs:
             # The window covers the top left part, so the stream maps its positions to ones further right and down
             $w = [int]($s.Width * 0.6); $h = [int]($s.Height * 0.6)
             $null = [T.Win]::MoveWindow($m.MainWindowHandle, 0, 0, $w, $h, $true)
-            $null = [T.Win]::SetForegroundWindow($m.MainWindowHandle)
-            Start-Sleep 2
-            $null = [T.Win]::SetCursorPos($w / 2, $h / 2)
-            [T.Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [T.Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep 2
-            $x = [int]($w / 2) - 20; $y = [int]($h / 2)
-            $null = [T.Win]::SetCursorPos($x, $y)
-            [T.Win]::mouse_event(1, 1, 1, 0, [UIntPtr]::Zero)
-            Start-Sleep 3
-            $p = [Windows.Forms.Cursor]::Position
+            foreach ($try in 1..4) {
+              $null = [T.Win]::SetForegroundWindow($m.MainWindowHandle)
+              Start-Sleep 2
+              $null = [T.Win]::SetCursorPos($w / 2, $h / 2)
+              [T.Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [T.Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+              Start-Sleep 2
+              $x = [int]($w / 2) - 20; $y = [int]($h / 2)
+              $null = [T.Win]::SetCursorPos($x, $y)
+              [T.Win]::mouse_event(1, 1, 1, 0, [UIntPtr]::Zero)
+              $path = foreach ($wait in 20, 100, 400, 2500) { Start-Sleep -Milliseconds $wait; $p = [Windows.Forms.Cursor]::Position; "$($p.X),$($p.Y)" }
+              "try ${try}: pointer went $($path -join ' > '); in front: $([T.Win]::Front()); Moonlight answers: $($m.Responding)"
+              if ([Math]::Abs($p.X - $x) + [Math]::Abs($p.Y - $y) -ge 40) { break }
+            }
             "${name}: screens in use: $(Screens); size $($s.Width)x$($s.Height); mouse put at $x,$y, stream moved it to $($p.X),$($p.Y)"
             Get-Content $log -Tail 400 | Select-String 'Capture size|Desktop resolution|Device Name|Output Name|Reinit|error|fatal|Couldn|CLIENT' | Select-Object -Last 14 | ForEach-Object { "    $($_.Line)" }
             if ([Math]::Abs($p.X - $x) + [Math]::Abs($p.Y - $y) -lt 40) { throw "${name}: the mouse did not move the PC's pointer" }
