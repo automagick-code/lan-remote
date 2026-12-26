@@ -42,6 +42,12 @@ jobs:
           $out = ./install.ps1 -Role Client -HostName test-pc -Unattended 6>&1 | Out-String
           $out
           if ($out -notmatch 'Already here: build' -or $out -notmatch 'Kept your existing settings') { throw 'Second run was not a no-op' }
+      - name: Update from an older release, the way the README does
+        run: |
+          Set-Content "$env:LOCALAPPDATA\Programs\Moonlight-mic\lan-remote-release.txt" 'build-2'
+          $out = powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/install.ps1 | iex" | Out-String
+          $out
+          if ($out -notmatch 'so this updates it' -or $out -notmatch 'Installed build' -or $out -notmatch 'Kept your pairing') { throw 'The update did not finish by itself' }
 
   host:
     runs-on: windows-2025
@@ -121,3 +127,9 @@ jobs:
           $out = ./install.ps1 -Role Host -Unattended 6>&1 | Out-String
           $out
           if (([regex]::Matches($out, 'Already here')).Count -ne 2) { throw 'Second run was not a no-op' }
+      - name: Update from an older release, the way the README does
+        run: |
+          Set-Content "$env:LOCALAPPDATA\lan-remote\sunshine-release.txt" 'build-2'
+          $out = powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/install.ps1 | iex" | Out-String
+          $out
+          if ($out -notmatch 'so this updates it' -or $out -notmatch 'Installed build' -or $out -notmatch 'Done\.') { throw 'The update did not finish by itself' }
