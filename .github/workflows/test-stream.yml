@@ -44,7 +44,7 @@ jobs:
           gh run download $env:MOONLIGHT_RUN -n Moonlight-mic -D moonlight
           $ProgressPreference = 'SilentlyContinue'
           # Over the previous release, the way an update does it
-          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Sunshine-mic-installer.msi" -OutFile previous.msi -UseBasicParsing
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/download/build-2/Sunshine-mic-installer.msi" -OutFile previous.msi -UseBasicParsing
           foreach ($msi in "$PWD\previous.msi", "$PWD\sunshine\Sunshine-mic-installer.msi") {
             $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$msi.log`"" -Wait -PassThru
             "msiexec: $($p.ExitCode), sunshine.exe $((Get-FileHash "$env:SUN\sunshine.exe").Hash)"
