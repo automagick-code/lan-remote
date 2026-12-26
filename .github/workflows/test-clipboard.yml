@@ -1,0 +1,41 @@
+name: Test clipboard
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [clipboard/**, .github/workflows/test-clipboard.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build with the compiler Moonlight uses
+        shell: cmd
+        working-directory: clipboard
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /EHsc /W4 /O2 /utf-8 /DUNICODE test.cpp ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib advapi32.lib
+      - name: Test
+        shell: powershell
+        working-directory: clipboard
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $n = 0
+          ./test.exe | ForEach-Object {
+            $_
+            if ($_ -match '^SHOT') {
+              $s = [Windows.Forms.SystemInformation]::PrimaryMonitorSize
+              $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+              [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+              $m = New-Object IO.MemoryStream
+              $b.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+              "PICTURE $([Convert]::ToBase64String($m.ToArray()))"
+            }
+          }
+          if ($LASTEXITCODE) { throw 'Some checks failed' }

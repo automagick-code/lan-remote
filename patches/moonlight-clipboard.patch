@@ -1,0 +1,561 @@
+diff --git a/app/app.pro b/app/app.pro
+index ab5aac32..071dfe30 100644
+--- a/app/app.pro
++++ b/app/app.pro
+@@ -50,7 +50,7 @@ win32 {
+     }
+ 
+     INCLUDEPATH += $$PWD/../libs/windows/include
+-    LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib
++    LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib shell32.lib uuid.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib
+ }
+ macx:!disable-prebuilts {
+     !exists($$PWD/../libs/mac) {
+@@ -399,11 +399,14 @@ win32:!winrt {
+     message(DXVA2 and D3D11VA renderers selected)
+ 
+     SOURCES += \
++        streaming/remoteclipboard.cpp \
+         streaming/video/ffmpeg-renderers/dxva2.cpp \
+         streaming/video/ffmpeg-renderers/d3d11va.cpp \
+         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.cpp
+ 
+     HEADERS += \
++        streaming/lan_clipboard.h \
++        streaming/remoteclipboard.h \
+         streaming/video/ffmpeg-renderers/dxva2.h \
+         streaming/video/ffmpeg-renderers/d3d11va.h \
+         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
+diff --git a/app/streaming/input/input.cpp b/app/streaming/input/input.cpp
+index 2ca7714d..220485c7 100644
+--- a/app/streaming/input/input.cpp
++++ b/app/streaming/input/input.cpp
+@@ -17,6 +17,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
+       m_SwapFaceButtons(prefs.swapFaceButtons),
+       m_MouseWasInVideoRegion(false),
+       m_PendingMouseButtonsAllUpOnVideoRegionLeave(false),
++      m_DraggingFromVideoRegion(false),
+       m_PointerRegionLockActive(false),
+       m_PointerRegionLockToggledByUser(false),
+       m_FakeMouseCaptureActive(false),
+diff --git a/app/streaming/input/input.h b/app/streaming/input/input.h
+index a17d6a90..3f34ec41 100644
+--- a/app/streaming/input/input.h
++++ b/app/streaming/input/input.h
+@@ -152,6 +152,9 @@ public:
+ 
+     void updatePointerRegionLock();
+ 
++    // Moves the host's pointer to where ours is, such as after a drop that sent no motion events
++    void sendCurrentMousePosition();
++
+     static
+     QString getUnmappedGamepads();
+ 
+@@ -214,6 +217,7 @@ private:
+     bool m_NeedsManualCaptureOnLeave;
+     bool m_MouseWasInVideoRegion;
+     bool m_PendingMouseButtonsAllUpOnVideoRegionLeave;
++    bool m_DraggingFromVideoRegion;
+     bool m_PointerRegionLockActive;
+     bool m_PointerRegionLockToggledByUser;
+ 
+diff --git a/app/streaming/input/keyboard.cpp b/app/streaming/input/keyboard.cpp
+index 5cd7ac92..eb26e084 100644
+--- a/app/streaming/input/keyboard.cpp
++++ b/app/streaming/input/keyboard.cpp
+@@ -234,6 +234,15 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+         }
+     }
+ 
++#ifdef Q_OS_WIN32
++    // The host may read our clipboard only when the user pastes there
++    if (event->state == SDL_PRESSED && isCaptureActive() &&
++            (((event->keysym.mod & KMOD_CTRL) && !(event->keysym.mod & KMOD_ALT) && event->keysym.sym == SDLK_v) ||
++             ((event->keysym.mod & KMOD_SHIFT) && event->keysym.sym == SDLK_INSERT))) {
++        Session::get()->remoteClipboard()->allowPaste();
++    }
++#endif
++
+     // Set modifier flags
+     modifiers = 0;
+     if (event->keysym.mod & KMOD_CTRL) {
+diff --git a/app/streaming/input/mouse.cpp b/app/streaming/input/mouse.cpp
+index c5bd1fdd..f29eea8e 100644
+--- a/app/streaming/input/mouse.cpp
++++ b/app/streaming/input/mouse.cpp
+@@ -3,6 +3,7 @@
+ #include <Limelight.h>
+ #include "SDL_compat.h"
+ #include "streaming/streamutils.h"
++#include "streaming/session.h"
+ 
+ void SdlInputHandler::notifyMouseLeave()
+ {
+@@ -84,6 +85,26 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
+             button = BUTTON_RIGHT;
+     }
+ 
++    if (button == BUTTON_LEFT) {
++        m_DraggingFromVideoRegion = event->state == SDL_PRESSED;
++    }
++
++#ifdef Q_OS_WIN32
++    // The left click that follows a right click may choose Paste from a menu
++    if (event->state == SDL_PRESSED) {
++        static Uint32 lastRightClick;
++        if (button == BUTTON_RIGHT) {
++            lastRightClick = SDL_GetTicks() | 1;
++        }
++        else if (button == BUTTON_LEFT) {
++            if (lastRightClick != 0 && SDL_GetTicks() - lastRightClick < 30000) {
++                Session::get()->remoteClipboard()->allowPaste();
++            }
++            lastRightClick = 0;
++        }
++    }
++#endif
++
+     LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
+                                BUTTON_ACTION_PRESS :
+                                BUTTON_ACTION_RELEASE,
+@@ -172,12 +193,50 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
+         }
+ 
+         m_MouseWasInVideoRegion = mouseInVideoRegion;
++
++#ifdef Q_OS_WIN32
++        // If a file is being dragged on the host and the pointer is clearly outside our window,
++        // continue the drag on this PC. The margin allows for overshooting the edge.
++        if (m_DraggingFromVideoRegion && (buttonState & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK))) {
++            int globalX, globalY, windowX, windowY, border = 40;
++            SDL_GetGlobalMouseState(&globalX, &globalY);
++            SDL_GetWindowPosition(m_Window, &windowX, &windowY);
++            if (globalX < windowX - border || globalX > windowX + windowWidth + border ||
++                    globalY < windowY - border || globalY > windowY + windowHeight + border) {
++                m_DraggingFromVideoRegion = false;
++                Session::get()->remoteClipboard()->dragOut();
++            }
++        }
++#endif
+     }
+     else {
+         LiSendMouseMoveEvent(xrel, yrel);
+     }
+ }
+ 
++void SdlInputHandler::sendCurrentMousePosition()
++{
++    if (!m_AbsoluteMouseMode) {
++        return;
++    }
++
++    SDL_Rect src, dst;
++    int globalX, globalY, windowX, windowY;
++    SDL_GetGlobalMouseState(&globalX, &globalY);
++    SDL_GetWindowPosition(m_Window, &windowX, &windowY);
++
++    src.x = src.y = 0;
++    src.w = m_StreamWidth;
++    src.h = m_StreamHeight;
++    dst.x = dst.y = 0;
++    SDL_GetWindowSize(m_Window, &dst.w, &dst.h);
++    StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
++
++    int x = qMin(qMax(globalX - windowX - dst.x, 0), dst.w);
++    int y = qMin(qMax(globalY - windowY - dst.y, 0), dst.h);
++    LiSendMousePositionEvent((short)x, (short)y, dst.w, dst.h);
++}
++
+ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
+ {
+     if (!isCaptureActive()) {
+diff --git a/app/streaming/remoteclipboard.cpp b/app/streaming/remoteclipboard.cpp
+new file mode 100644
+index 00000000..9126fd2c
+--- /dev/null
++++ b/app/streaming/remoteclipboard.cpp
+@@ -0,0 +1,195 @@
++// Must come first: it needs winsock2.h before windows.h
++#include "lan_clipboard.h"
++
++#include "remoteclipboard.h"
++
++#include "backend/identitymanager.h"
++#include "backend/nvcomputer.h"
++
++#include <QSslError>
++#include <QSslSocket>
++#include <QTimer>
++
++#include "SDL_compat.h"
++
++#include <mutex>
++
++// How long after a paste the host may read the clipboard. The key press has to
++// get there first, and the program there has to react to it.
++#define PASTE_WINDOW_MS 5000
++
++#define RETRY_DELAY_MS 3000
++
++struct RemoteClipboard::Connection
++{
++    // Guards the engine, which exists only while connected
++    std::mutex mutex;
++    std::unique_ptr<lan_clipboard::Engine> engine;
++};
++
++RemoteClipboard::RemoteClipboard(const NvComputer* computer, bool focused)
++    : m_Address(computer->activeAddress.address()),
++      m_Port(computer->activeHttpsPort),
++      m_ServerCert(computer->serverCert),
++      m_Focused(focused),
++      m_Connection(std::make_unique<Connection>())
++{
++    setObjectName("Clipboard");
++    start();
++}
++
++RemoteClipboard::~RemoteClipboard()
++{
++    quit();
++    wait();
++}
++
++void RemoteClipboard::setFocused(bool focused)
++{
++    std::lock_guard<std::mutex> lock(m_Connection->mutex);
++    m_Focused = focused;
++    if (m_Connection->engine) {
++        m_Connection->engine->set_focused(focused);
++    }
++}
++
++void RemoteClipboard::allowPaste()
++{
++    m_LastPaste = GetTickCount64();
++}
++
++void RemoteClipboard::drop(std::vector<std::wstring> paths)
++{
++    std::lock_guard<std::mutex> lock(m_Connection->mutex);
++    if (m_Connection->engine) {
++        m_Connection->engine->drop(std::move(paths));
++    }
++}
++
++void RemoteClipboard::dragOut()
++{
++    std::lock_guard<std::mutex> lock(m_Connection->mutex);
++    if (m_Connection->engine) {
++        m_Connection->engine->drag_out();
++    }
++}
++
++void RemoteClipboard::run()
++{
++    QSslSocket socket;
++    QTimer retry;
++    QByteArray response;
++    bool supported = true;
++
++    auto connectToHost = [&]() {
++        response.clear();
++        socket.setSslConfiguration(IdentityManager::get()->getSslConfig());
++        socket.connectToHostEncrypted(m_Address, m_Port);
++    };
++
++    auto disconnected = [&]() {
++        std::unique_ptr<lan_clipboard::Engine> ended;
++        {
++            std::lock_guard<std::mutex> lock(m_Connection->mutex);
++            ended = std::move(m_Connection->engine);
++        }
++        if (ended) {
++            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Clipboard disconnected");
++        }
++        if (supported) {
++            retry.start(RETRY_DELAY_MS);
++        }
++    };
++
++    retry.setSingleShot(true);
++    QObject::connect(&retry, &QTimer::timeout, &socket, connectToHost);
++
++    // Only the certificate we paired with is acceptable, exactly like NvHTTP does it
++    QObject::connect(&socket, &QSslSocket::sslErrors, &socket, [&](const QList<QSslError>& errors) {
++        for (const QSslError& error : errors) {
++            if (m_ServerCert.isNull() || error.certificate() != m_ServerCert) {
++                return;
++            }
++        }
++        socket.ignoreSslErrors(errors);
++    });
++
++    QObject::connect(&socket, &QSslSocket::encrypted, &socket, [&]() {
++        if (m_ServerCert.isNull() || socket.peerCertificate() != m_ServerCert) {
++            socket.abort();
++            return;
++        }
++        socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
++        socket.setSocketOption(QAbstractSocket::KeepAliveOption, 1);
++        socket.write("GET /lan-clipboard HTTP/1.1\r\n"
++                     "Host: sunshine\r\n"
++                     "Connection: Upgrade\r\n"
++                     "Upgrade: lan-clipboard\r\n\r\n");
++    });
++
++    QObject::connect(&socket, &QSslSocket::readyRead, &socket, [&]() {
++        QByteArray data = socket.readAll();
++
++        if (!m_Connection->engine) {
++            response += data;
++            auto end = response.indexOf("\r\n\r\n");
++            if (end < 0) {
++                if (response.size() > 4096) {
++                    socket.abort();
++                }
++                return;
++            }
++            if (!response.startsWith("HTTP/1.1 101 ")) {
++                // 503 means that nobody is signed in yet. Anything else is a host without this feature.
++                supported = response.startsWith("HTTP/1.1 503 ");
++                socket.abort();
++                return;
++            }
++            data = response.mid(end + 4);
++            response.clear();
++
++            lan_clipboard::Callbacks callbacks;
++            callbacks.send = [&socket](lan_clipboard::Bytes bytes) {
++                QByteArray copy(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
++                QMetaObject::invokeMethod(&socket, [&socket, copy]() {
++                    socket.write(copy);
++                }, Qt::QueuedConnection);
++            };
++            callbacks.may_send = [this]() {
++                return m_LastPaste != 0 && GetTickCount64() - m_LastPaste < PASTE_WINDOW_MS;
++            };
++            auto engine = std::make_unique<lan_clipboard::Engine>(callbacks, false);
++
++            std::lock_guard<std::mutex> lock(m_Connection->mutex);
++            m_Connection->engine = std::move(engine);
++            m_Connection->engine->set_focused(m_Focused);
++            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Clipboard connected");
++        }
++
++        // Only this thread replaces the engine, so it can be used here without the lock
++        if (!data.isEmpty() &&
++                !m_Connection->engine->receive(reinterpret_cast<const uint8_t*>(data.constData()), static_cast<size_t>(data.size()))) {
++            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Clipboard received invalid data");
++            supported = false;
++            socket.abort();
++        }
++    });
++
++    QObject::connect(&socket, &QAbstractSocket::stateChanged, &socket, [&](QAbstractSocket::SocketState state) {
++        if (state == QAbstractSocket::UnconnectedState) {
++            // Not from inside the socket's own handler, which may still be using the engine
++            QMetaObject::invokeMethod(&socket, disconnected, Qt::QueuedConnection);
++        }
++    });
++
++    connectToHost();
++    exec();
++
++    // Stop the engine first, since it writes to the socket
++    socket.disconnect();
++    {
++        std::lock_guard<std::mutex> lock(m_Connection->mutex);
++        m_Connection->engine.reset();
++    }
++    socket.abort();
++}
+diff --git a/app/streaming/remoteclipboard.h b/app/streaming/remoteclipboard.h
+new file mode 100644
+index 00000000..ced3484e
+--- /dev/null
++++ b/app/streaming/remoteclipboard.h
+@@ -0,0 +1,47 @@
++#pragma once
++
++#include <QByteArray>
++#include <QSslCertificate>
++#include <QString>
++#include <QThread>
++
++#include <atomic>
++#include <memory>
++#include <string>
++#include <vector>
++
++class NvComputer;
++
++// Shares the clipboard with the PC being streamed, over a connection of its own to the paired host.
++// All public functions return at once and are called from the thread that handles input.
++class RemoteClipboard : private QThread
++{
++public:
++    RemoteClipboard(const NvComputer* computer, bool focused);
++    ~RemoteClipboard() override;
++
++    // Copies made on this PC are announced to the host only while the stream window has focus
++    void setFocused(bool focused);
++
++    // The user pasted on the host, so it may have the contents now
++    void allowPaste();
++
++    // Files were dropped on the stream window
++    void drop(std::vector<std::wstring> paths);
++
++    // The pointer left the stream window with the left button held
++    void dragOut();
++
++private:
++    void run() override;
++
++    const QString m_Address;
++    const quint16 m_Port;
++    const QSslCertificate m_ServerCert;
++
++    std::atomic<bool> m_Focused;
++    std::atomic<unsigned long long> m_LastPaste {0};
++
++    struct Connection;
++    std::unique_ptr<Connection> m_Connection;
++};
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+index 7d8e3287..48dc1cf4 100644
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -39,6 +39,7 @@
+ #include <QImage>
+ #include <QGuiApplication>
+ #include <QCursor>
++#include <QDir>
+ #include <QScreen>
+ 
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+@@ -586,6 +587,9 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
+       m_AudioSampleCount(0),
+       m_DropAudioEndTime(0),
+       m_Microphone(nullptr)
++#ifdef Q_OS_WIN32
++    , m_Clipboard(nullptr)
++#endif
+ {
+ }
+ 
+@@ -1997,6 +2001,13 @@ void Session::exec()
+     // sleep precision and more accurate callback timing.
+     SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "1");
+ 
++#ifdef Q_OS_WIN32
++    // Files dropped on the window go to the host
++    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
++    std::vector<std::wstring> droppedFiles;
++    m_Clipboard = new RemoteClipboard(m_Computer, SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS);
++#endif
++
+     int currentDisplayIndex = SDL_GetWindowDisplayIndex(m_Window);
+ 
+     // Now that we're about to stream, any SDL_QUIT event is expected
+@@ -2116,12 +2127,18 @@ void Session::exec()
+                     m_AudioMuted = true;
+                 }
+                 m_InputHandler->notifyFocusLost();
++#ifdef Q_OS_WIN32
++                m_Clipboard->setFocused(false);
++#endif
+                 break;
+             case SDL_WINDOWEVENT_FOCUS_GAINED:
+                 if (m_Preferences->muteOnFocusLoss) {
+                     m_AudioMuted = false;
+                 }
+                 m_InputHandler->notifyFocusGained();
++#ifdef Q_OS_WIN32
++                m_Clipboard->setFocused(true);
++#endif
+                 break;
+             case SDL_WINDOWEVENT_LEAVE:
+                 m_InputHandler->notifyMouseLeave();
+@@ -2328,6 +2345,28 @@ void Session::exec()
+         case SDL_MOUSEWHEEL:
+             m_InputHandler->handleMouseWheelEvent(&event.wheel);
+             break;
++#ifdef Q_OS_WIN32
++        case SDL_DROPBEGIN:
++            droppedFiles.clear();
++            break;
++        case SDL_DROPFILE:
++            if (event.drop.file != nullptr) {
++                droppedFiles.push_back(QDir::toNativeSeparators(QString::fromUtf8(event.drop.file)).toStdWString());
++                SDL_free(event.drop.file);
++            }
++            break;
++        case SDL_DROPTEXT:
++            SDL_free(event.drop.file);
++            break;
++        case SDL_DROPCOMPLETE:
++            if (!droppedFiles.empty()) {
++                SDL_RaiseWindow(m_Window);
++                m_InputHandler->sendCurrentMousePosition();
++                m_Clipboard->drop(std::move(droppedFiles));
++                droppedFiles.clear();
++            }
++            break;
++#endif
+         case SDL_CONTROLLERAXISMOTION:
+             m_InputHandler->handleControllerAxisEvent(&event.caxis);
+             break;
+@@ -2375,6 +2414,11 @@ void Session::exec()
+     }
+ 
+ DispatchDeferredCleanup:
++#ifdef Q_OS_WIN32
++    delete m_Clipboard;
++    m_Clipboard = nullptr;
++#endif
++
+     // Stop the microphone before LiStopConnection() tears down the audio socket
+     delete m_Microphone;
+     m_Microphone = nullptr;
+diff --git a/app/streaming/session.h b/app/streaming/session.h
+index 4954ba5d..a8c966f5 100644
+--- a/app/streaming/session.h
++++ b/app/streaming/session.h
+@@ -11,6 +11,9 @@
+ #include "audio/renderers/renderer.h"
+ #include "audio/microphone.h"
+ #include "video/overlaymanager.h"
++#ifdef Q_OS_WIN32
++#include "remoteclipboard.h"
++#endif
+ 
+ class SupportedVideoFormatList : public QList<int>
+ {
+@@ -129,6 +132,14 @@ public:
+     // Toggles microphone mute if microphone passthrough is active
+     void toggleMicrophoneMute();
+ 
++#ifdef Q_OS_WIN32
++    // Exists for as long as input is being handled
++    RemoteClipboard* remoteClipboard() const
++    {
++        return m_Clipboard;
++    }
++#endif
++
+ signals:
+     void stageStarting(QString stage);
+ 
+@@ -284,6 +295,9 @@ private:
+     Uint32 m_DropAudioEndTime;
+ 
+     MicrophoneStreamer* m_Microphone;
++#ifdef Q_OS_WIN32
++    RemoteClipboard* m_Clipboard;
++#endif
+ 
+     void updateMicrophoneOverlay();
+ 

@@ -8,6 +8,7 @@ on:
       - versions.env
       - apply-patch.sh
       - patches/moonlight-*.patch
+      - clipboard/lan_clipboard.h
       - .github/workflows/moonlight.yml
 
 permissions:
@@ -41,11 +42,13 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Apply reviewed microphone changes
+      - name: Apply our changes (microphone, clipboard)
         shell: bash
         run: |
           # Main code first: a patched submodule would make the main tree look modified
           ./apply-patch.sh src patches/moonlight-mic.patch
+          ./apply-patch.sh src patches/moonlight-clipboard.patch
+          cp clipboard/lan_clipboard.h src/app/streaming/
           ./apply-patch.sh src/moonlight-common-c/moonlight-common-c patches/moonlight-common-c-mic.patch
 
       # The steps below follow Moonlight's own .github/workflows/build-win-mac.yml

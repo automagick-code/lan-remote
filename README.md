@@ -1,6 +1,6 @@
 # lan-remote
 
-Use one Windows PC from another over the local network: keyboard, mouse, video and sound, plus your microphone going back.
+Use one Windows PC from another over the local network: keyboard, mouse, video and sound, your microphone going back, and copy and paste both ways.
 
 ## Install
 
@@ -10,7 +10,7 @@ On each PC, starting with the one you want to control, open **Terminal**, **Powe
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/automagick-code/lan-remote/main/install.ps1 | iex"
 ```
 
-It asks which PC you're on, checks what's already installed and adds only what's missing. Run it again any time to update or repair.
+It asks which PC you're on, checks what's already installed and adds only what's missing. Run it again any time to update or repair: it remembers which PC it's on and keeps your settings and pairing. Close Moonlight first.
 
 Still done by hand: approving the Windows prompts, clicking past one certificate warning, and typing the pairing PIN once.
 
@@ -21,6 +21,18 @@ $setup = [scriptblock]::Create((irm https://raw.githubusercontent.com/automagick
 & $setup -Role Host
 & $setup -Role Client -HostName OTHER-PC
 ```
+
+## Copy, paste and drag
+
+Text, images, files and folders copy and paste between the PCs in both directions, with the usual keys. You can also drag files onto the stream window, or out of it to your own desktop or folders. Files are always copied, never moved.
+
+- **Your clipboard stays yours until you paste.** The controlled PC hears only that you copied something and what kind it is (text, image or files), and only once the stream window is in use. The contents are sent for five seconds after you press Ctrl+V, Ctrl+Shift+V or Shift+Insert in the stream window, or left-click there after a right-click. During that time any program on the controlled PC can read them. Other ways to paste, such as a toolbar button or a single right-click in a terminal, don't work for things you copied on your own PC.
+- **The other way round is open.** What you copy on the controlled PC can be read by any program on your own PC, like a normal copy.
+- **Pasted files go into folders.** Paste into Explorer or onto the desktop, not straight into another program such as a chat window.
+- **Dragging out needs the pointer to leave the window**, so it doesn't work in full screen on a single monitor.
+- Copied things can't be pasted any more after you disconnect.
+
+It uses the same paired and encrypted connection as the rest, on Sunshine's existing port.
 
 ## Run it without a monitor
 
@@ -44,7 +56,7 @@ Other PCs still have to pair with a PIN before they can connect.
 
 ## How it works
 
-It builds two programs from their official source code, with a small set of changes that adds the microphone and removes the login from Sunshine's settings:
+It builds two programs from their official source code, with a small set of changes that adds the microphone and the shared clipboard, and removes the login from Sunshine's settings:
 
 | Program | Runs on | Official project |
 |---|---|---|
@@ -54,7 +66,8 @@ It builds two programs from their official source code, with a small set of chan
 ## What's here
 
 - `versions.env`: the exact official commits we build from.
-- `patches/`: everything we add on top. `sunshine-local-ui.patch` is our own and limits Sunshine's settings to the PC it runs on. The microphone patches came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
+- `patches/`: everything we add on top. `sunshine-local-ui.patch` is our own and limits Sunshine's settings to the PC it runs on. The two `clipboard` patches are also our own. The microphone patches came from [bluegamebits](https://github.com/bluegamebits) (`v2026.1118.194006-mic` and `v6.2.0-mic.2`) and were read line by line on 2026-12-25. The bundled SpeexDSP code matches the official 1.2.1 release.
+- `clipboard/`: the shared clipboard, used by both programs, and its tests.
 - `install.ps1`: the installer.
 - `headless.ps1`: adds or removes the virtual screen.
 - `.github/workflows/`: builds both programs on GitHub's Windows machines. Builds that pass are collected on the Releases page.

@@ -1,0 +1,437 @@
+diff --git a/cmake/compile_definitions/windows.cmake b/cmake/compile_definitions/windows.cmake
+index a7c18bde..c9578fd7 100644
+--- a/cmake/compile_definitions/windows.cmake
++++ b/cmake/compile_definitions/windows.cmake
+@@ -64,6 +64,8 @@ set_target_properties(sunshine_rc_object PROPERTIES
+ 
+ set(PLATFORM_TARGET_FILES
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/publish.cpp"
++        "${CMAKE_SOURCE_DIR}/src/platform/windows/clipboard.h"
++        "${CMAKE_SOURCE_DIR}/src/platform/windows/clipboard.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
+diff --git a/cmake/packaging/windows.cmake b/cmake/packaging/windows.cmake
+index 27a33d4b..997ba324 100644
+--- a/cmake/packaging/windows.cmake
++++ b/cmake/packaging/windows.cmake
+@@ -15,6 +15,7 @@ install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
+ 
+ # Mandatory tools
+ install(TARGETS sunshinesvc RUNTIME DESTINATION "tools" COMPONENT application)
++install(TARGETS lan-clipboard RUNTIME DESTINATION "tools" COMPONENT application)
+ 
+ # Mandatory scripts
+ install(FILES
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 7601cb89..e85837bc 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -40,6 +40,9 @@
+ #include "utility.h"
+ #include "uuid.h"
+ #include "video.h"
++#ifdef _WIN32
++  #include "platform/windows/clipboard.h"
++#endif
+ 
+ using namespace std::literals;
+ 
+@@ -1744,6 +1747,15 @@ namespace nvhttp {
+     };
+     https_server.resource["^/cancel$"]["GET"] = cancel;
+ 
++#ifdef _WIN32
++    // Requests only get here after their client certificate was verified
++    https_server.on_upgrade = [&https_server](auto &socket, auto request) {
++      if (request->path == "/lan-clipboard"sv) {
++        platf::clipboard::attach(std::move(socket), https_server.io_service);
++      }
++    };
++#endif
++
+     https_server.config.reuse_address = true;
+     https_server.config.address = net::get_bind_address(address_family);
+     https_server.config.port = port_https;
+@@ -1782,6 +1794,9 @@ namespace nvhttp {
+ 
+     https_server.stop();
+     http_server.stop();
++#ifdef _WIN32
++    platf::clipboard::detach();
++#endif
+ 
+     ssl.join();
+     tcp.join();
+diff --git a/src/platform/windows/clipboard.cpp b/src/platform/windows/clipboard.cpp
+new file mode 100644
+index 00000000..f6ab80dd
+--- /dev/null
++++ b/src/platform/windows/clipboard.cpp
+@@ -0,0 +1,283 @@
++/**
++ * @file src/platform/windows/clipboard.cpp
++ * @brief Definitions for passing clipboard traffic between a paired client and the signed-in user's session.
++ *
++ * Sunshine runs with system rights, so it only moves bytes here. The helper in tools/ reads and writes the
++ * clipboard and files with the user's own rights.
++ */
++// this include
++#include "clipboard.h"
++
++// standard includes
++#include <atomic>
++#include <filesystem>
++#include <functional>
++#include <future>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++// platform includes
++#include <userenv.h>
++
++// local includes
++#include "misc.h"
++#include "src/logging.h"
++
++namespace platf::clipboard {
++  using namespace std::literals;
++  namespace asio = boost::asio;
++
++  namespace {
++    /**
++     * @brief Windows handle that closes itself.
++     */
++    using handle_t = std::unique_ptr<void, decltype(&CloseHandle)>;
++
++    /**
++     * @brief A running helper and the pipes to it.
++     */
++    struct helper_t {
++      handle_t process {nullptr, CloseHandle};  ///< The helper process.
++      handle_t input {nullptr, CloseHandle};  ///< Write end of its standard input.
++      handle_t output {nullptr, CloseHandle};  ///< Read end of its standard output.
++    };
++
++    /**
++     * @brief Start the helper as the signed-in user.
++     *
++     * @param helper Receives the process and its pipes.
++     * @return False if nobody is signed in or the helper can't start.
++     */
++    bool launch(helper_t &helper) {
++      HANDLE token = nullptr;
++      if (is_running_as_system()) {
++        token = retrieve_users_token(false);
++        if (!token) {
++          return false;
++        }
++      }
++      handle_t token_guard {token, CloseHandle};
++
++      SECURITY_ATTRIBUTES inherit {sizeof(inherit), nullptr, TRUE};
++      HANDLE child_in = nullptr;
++      HANDLE child_out = nullptr;
++      HANDLE our_in = nullptr;
++      HANDLE our_out = nullptr;
++      if (!CreatePipe(&child_in, &our_in, &inherit, 1 << 20)) {
++        return false;
++      }
++      handle_t child_in_guard {child_in, CloseHandle};
++      helper.input.reset(our_in);
++      if (!CreatePipe(&our_out, &child_out, &inherit, 1 << 20)) {
++        return false;
++      }
++      handle_t child_out_guard {child_out, CloseHandle};
++      helper.output.reset(our_out);
++      SetHandleInformation(our_in, HANDLE_FLAG_INHERIT, 0);
++      SetHandleInformation(our_out, HANDLE_FLAG_INHERIT, 0);
++
++      // Pass on these two handles and nothing else
++      SIZE_T size = 0;
++      InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
++      std::vector<char> attributes(size);
++      auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
++      HANDLE inherited[] = {child_in, child_out};
++      if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
++        return false;
++      }
++      std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, decltype(&DeleteProcThreadAttributeList)> list_guard {list, DeleteProcThreadAttributeList};
++      if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr)) {
++        return false;
++      }
++
++      wchar_t desktop[] = L"winsta0\\default";
++      STARTUPINFOEXW startup {};
++      startup.StartupInfo.cb = sizeof(startup);
++      startup.StartupInfo.lpDesktop = desktop;
++      startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
++      startup.StartupInfo.hStdInput = child_in;
++      startup.StartupInfo.hStdOutput = child_out;
++      startup.lpAttributeList = list;
++
++      std::wstring self(32768, L'\0');
++      self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
++      const auto path = std::filesystem::path(self).parent_path() / L"tools" / L"lan-clipboard.exe";
++      auto command = L"\"" + path.wstring() + L"\"";
++
++      constexpr DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
++      PROCESS_INFORMATION process {};
++      BOOL started;
++      if (token) {
++        void *environment = nullptr;
++        if (!CreateEnvironmentBlock(&environment, token, FALSE)) {
++          return false;
++        }
++        started = CreateProcessAsUserW(token, path.c_str(), command.data(), nullptr, nullptr, TRUE, flags, environment, nullptr, &startup.StartupInfo, &process);
++        DestroyEnvironmentBlock(environment);
++      } else {
++        started = CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &startup.StartupInfo, &process);
++      }
++      if (!started) {
++        BOOST_LOG(warning) << "Clipboard: couldn't start the helper: "sv << GetLastError();
++        return false;
++      }
++      CloseHandle(process.hThread);
++      helper.process.reset(process.hProcess);
++      return true;
++    }
++
++    /**
++     * @brief Moves bytes between one client and one helper.
++     * @details The socket is only touched on its event loop. Two threads wait for the pipes, so a slow side holds
++     * back the other one instead of filling up memory.
++     */
++    class relay_t: public std::enable_shared_from_this<relay_t> {
++    public:
++      relay_t(std::unique_ptr<socket_t> socket, std::shared_ptr<asio::io_context> io):
++          io {std::move(io)},
++          socket {std::move(socket)} {
++      }
++
++      /**
++       * @brief Run until either side ends.
++       */
++      void run() {
++        helper_t helper;
++        if (!launch(helper)) {
++          write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"s);
++          close();
++          return;
++        }
++        if (!write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: lan-clipboard\r\nConnection: Upgrade\r\n\r\n"s)) {
++          close();
++          return;
++        }
++        BOOST_LOG(info) << "Clipboard: connected"sv;
++
++        std::thread from_client {[&] {
++          std::string data;
++          while (read(data)) {
++            for (std::size_t done = 0; done < data.size();) {
++              DWORD count = 0;
++              if (!WriteFile(helper.input.get(), data.data() + done, static_cast<DWORD>(data.size() - done), &count, nullptr)) {
++                return;
++              }
++              done += count;
++            }
++          }
++          // The helper tidies up the clipboard and exits when its input ends
++          helper.input.reset();
++          if (WaitForSingleObject(helper.process.get(), 3000) != WAIT_OBJECT_0) {
++            TerminateProcess(helper.process.get(), 1);
++          }
++        }};
++
++        std::string data(65536, '\0');
++        DWORD count = 0;
++        while (ReadFile(helper.output.get(), data.data(), static_cast<DWORD>(data.size()), &count, nullptr) && count > 0) {
++          if (!write(data.substr(0, count))) {
++            break;
++          }
++        }
++        close();
++        from_client.join();
++        BOOST_LOG(info) << "Clipboard: disconnected"sv;
++      }
++
++      /**
++       * @brief End the connection. Safe to call from any thread, more than once.
++       */
++      void close() {
++        if (!closing.exchange(true)) {
++          asio::post(*io, [self = shared_from_this()] {
++            boost::system::error_code ignored;
++            self->socket->lowest_layer().close(ignored);
++          });
++        }
++      }
++
++    private:
++      /// Completion of one operation: how many bytes, or 0 on failure.
++      using done_t = std::shared_ptr<std::promise<std::size_t>>;
++
++      /**
++       * @brief Start an operation on the event loop and wait for it.
++       *
++       * @param start Starts the operation.
++       * @return How many bytes were moved, or 0 if the connection is over.
++       */
++      std::size_t wait(const std::function<void(done_t)> &start) {
++        auto done = std::make_shared<std::promise<std::size_t>>();
++        auto result = done->get_future();
++        asio::post(*io, [start, done] {
++          start(done);
++        });
++        while (result.wait_for(200ms) != std::future_status::ready) {
++          if (closing || io->stopped()) {
++            return 0;
++          }
++        }
++        return result.get();
++      }
++
++      bool write(std::string data) {
++        auto buffer = std::make_shared<std::string>(std::move(data));
++        return wait([self = shared_from_this(), buffer](const done_t &done) {
++                 asio::async_write(*self->socket, asio::buffer(*buffer), [self, buffer, done](const boost::system::error_code &ec, std::size_t size) {
++                   done->set_value(ec ? 0 : size);
++                 });
++               }) > 0;
++      }
++
++      bool read(std::string &data) {
++        auto buffer = std::make_shared<std::string>(65536, '\0');
++        const auto size = wait([self = shared_from_this(), buffer](const done_t &done) {
++          self->socket->async_read_some(asio::buffer(*buffer), [self, buffer, done](const boost::system::error_code &ec, std::size_t size) {
++            done->set_value(ec ? 0 : size);
++          });
++        });
++        buffer->resize(size);
++        data = std::move(*buffer);
++        return size > 0;
++      }
++
++      std::shared_ptr<asio::io_context> io;
++      std::unique_ptr<socket_t> socket;
++      std::atomic<bool> closing {false};
++    };
++
++    std::mutex current_mutex;  ///< Guards the two below.
++    std::shared_ptr<relay_t> current;  ///< The connection in use.
++    std::thread current_thread;  ///< Runs it.
++  }  // namespace
++
++  void attach(std::unique_ptr<socket_t> socket, std::shared_ptr<asio::io_context> io) {
++    boost::system::error_code ignored;
++    socket->lowest_layer().set_option(asio::socket_base::keep_alive(true), ignored);
++
++    std::lock_guard lock {current_mutex};
++    auto relay = std::make_shared<relay_t>(std::move(socket), std::move(io));
++    if (current) {
++      current->close();
++    }
++    // This runs on the event loop, which the earlier connection still needs, so wait for that one elsewhere
++    current_thread = std::thread {[relay, earlier = std::move(current_thread)]() mutable {
++      if (earlier.joinable()) {
++        earlier.join();
++      }
++      relay->run();
++    }};
++    current = std::move(relay);
++  }
++
++  void detach() {
++    std::lock_guard lock {current_mutex};
++    if (current) {
++      current->close();
++      current_thread.join();
++      current.reset();
++    }
++  }
++}  // namespace platf::clipboard
+diff --git a/src/platform/windows/clipboard.h b/src/platform/windows/clipboard.h
+new file mode 100644
+index 00000000..9298d6b7
+--- /dev/null
++++ b/src/platform/windows/clipboard.h
+@@ -0,0 +1,33 @@
++/**
++ * @file src/platform/windows/clipboard.h
++ * @brief Declarations for passing clipboard traffic between a paired client and the signed-in user's session.
++ */
++#pragma once
++
++// standard includes
++#include <memory>
++
++// lib includes
++#include <boost/asio.hpp>
++#include <boost/asio/ssl.hpp>
++
++namespace platf::clipboard {
++  /**
++   * @brief TLS connection of a client whose certificate was already verified.
++   */
++  using socket_t = boost::asio::ssl::stream<boost::asio::ip::tcp::socket>;
++
++  /**
++   * @brief Take over a verified client's connection and connect it to a clipboard helper running as the signed-in user.
++   * @details Replaces any earlier connection. Answers with an error if nobody is signed in, so the client can try again later.
++   *
++   * @param socket The client's connection.
++   * @param io The event loop that the connection belongs to. Must be run by a single thread.
++   */
++  void attach(std::unique_ptr<socket_t> socket, std::shared_ptr<boost::asio::io_context> io);
++
++  /**
++   * @brief End the current connection, if any, and wait for its helper to finish.
++   */
++  void detach();
++}  // namespace platf::clipboard
+diff --git a/src/platform/windows/misc.h b/src/platform/windows/misc.h
+index 30398d4e..749bc748 100644
+--- a/src/platform/windows/misc.h
++++ b/src/platform/windows/misc.h
+@@ -45,6 +45,21 @@ namespace platf {
+    */
+   int64_t qpc_counter();
+ 
++  /**
++   * @brief Check if the current process is running with system-level privileges.
++   *
++   * @return `true` if the current process has system-level privileges, `false` otherwise.
++   */
++  bool is_running_as_system();
++
++  /**
++   * @brief Obtain the primary token of the user signed in at the console.
++   *
++   * @param elevated Whether to prefer the user's administrator token.
++   * @return The token, which the caller must close, or `nullptr` if nobody is signed in.
++   */
++  HANDLE retrieve_users_token(bool elevated);
++
+   /**
+    * @brief Convert the difference between two QPC readings to nanoseconds.
+    *
+diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
+index 5a2c9e17..df5965d6 100644
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -47,3 +47,13 @@ target_link_libraries(sunshinesvc
+         wtsapi32
+         ${PLATFORM_LIBRARIES})
+ target_compile_options(sunshinesvc PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
++
++# Its source is in the clipboard folder of the lan-remote repository, which the build copies here
++add_executable(lan-clipboard WIN32 lan-clipboard/helper.cpp)
++target_link_libraries(lan-clipboard
++        ole32
++        shell32
++        uuid
++        ${PLATFORM_LIBRARIES})
++target_compile_options(lan-clipboard PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
++target_link_options(lan-clipboard PRIVATE -municode)

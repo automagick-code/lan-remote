@@ -8,6 +8,8 @@ on:
       - versions.env
       - apply-patch.sh
       - patches/sunshine-*.patch
+      - clipboard/helper.cpp
+      - clipboard/lan_clipboard.h
       - .github/workflows/sunshine.yml
 
 permissions:
@@ -46,12 +48,15 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Apply our changes (microphone, then settings page without a login)
+      - name: Apply our changes (microphone, settings page without a login, clipboard)
         shell: bash
         working-directory: .
         run: |
           ./apply-patch.sh src patches/sunshine-mic.patch
           ./apply-patch.sh src patches/sunshine-local-ui.patch
+          ./apply-patch.sh src patches/sunshine-clipboard.patch
+          mkdir src/tools/lan-clipboard
+          cp clipboard/helper.cpp clipboard/lan_clipboard.h src/tools/lan-clipboard/
 
       # The steps below follow Sunshine's own .github/workflows/ci-windows.yml
       - name: Set up MSYS2

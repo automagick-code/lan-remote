@@ -3,7 +3,7 @@ name: Test headless mode
 on:
   workflow_dispatch:
   push:
-    branches: [main, headless]
+    branches: [main]
     paths: [headless.ps1, .github/workflows/test-headless.yml]
 
 permissions:

@@ -123,6 +123,8 @@ function Invoke-LanRemoteSetup {
         }
         if ($up) { Good 'Running' } else { Note 'Sunshine is not answering yet. Restart this PC, then open Sunshine from the Start menu.' }
 
+        if ($Update) { return }
+
         $ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|VirtualBox|VMware|WSL|Loopback' } | ForEach-Object { $_.IPAddress }
 
         Step 'What is left for you on this PC'
@@ -177,6 +179,10 @@ function Invoke-LanRemoteSetup {
 
         $desktop = [Environment]::GetFolderPath('Desktop')
         New-Shortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'Moonlight (mic).lnk') $exe ''
+        if (-not $HostName -and $Update -and (Get-ChildItem $desktop -Filter 'Control *.lnk')) {
+            Good 'Kept your pairing and your desktop shortcut'
+            return
+        }
         if (-not $HostName -and -not $Unattended) {
             Write-Host ''
             $HostName = (Read-Host '    Name or IP address of the PC you want to control (Enter to skip)').Trim()
@@ -220,6 +226,17 @@ function Invoke-LanRemoteSetup {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
     Good "Ready to install $Release"
 
+    $Update = $false
+    if (-not $Role) {
+        # A PC that was set up before keeps its role, so an update has no questions
+        $isHost = Test-Path (Join-Path $StateDir 'sunshine-release.txt')
+        $isClient = Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Moonlight-mic\lan-remote-release.txt')
+        if ($isHost -xor $isClient) {
+            $Role = if ($isHost) { 'Host' } else { 'Client' }
+            $Update = $true
+            Good "Already set up as $(if ($isHost) { 'the PC you control' } else { 'the PC you sit at' }), so this updates it"
+        }
+    }
     if (-not $Role) {
         if ($Unattended) { throw 'Choose -Role Host or -Role Client.' }
         Write-Host "`n    Which PC is this?`n      1  The PC I want to control`n      2  The PC I sit at"

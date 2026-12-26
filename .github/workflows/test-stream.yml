@@ -1,0 +1,138 @@
+name: Test a connection
+
+# Installs finished builds on a clean Windows PC, connects it to itself and tests the clipboard through that connection.
+on:
+  workflow_dispatch:
+    inputs:
+      sunshine_run:
+        description: Run ID of a successful Sunshine build
+        required: true
+      moonlight_run:
+        description: Run ID of a successful Moonlight build
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  stream:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUNSHINE_RUN: ${{ inputs.sunshine_run }}
+      MOONLIGHT_RUN: ${{ inputs.moonlight_run }}
+      MOON: C:\moonlight
+      SUN: C:\Program Files\Sunshine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build the tests
+        shell: cmd
+        working-directory: clipboard
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE stream_test.cpp ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib advapi32.lib || exit 1
+          cl /nologo /std:c++17 /EHsc /O2 /MT /DUNICODE fake_helper.cpp user32.lib /link /SUBSYSTEM:WINDOWS || exit 1
+      - name: Install
+        run: |
+          gh run download $env:SUNSHINE_RUN -n Sunshine-mic -D sunshine
+          gh run download $env:MOONLIGHT_RUN -n Moonlight-mic -D moonlight
+          $ProgressPreference = 'SilentlyContinue'
+          # Over the previous release, the way an update does it
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Sunshine-mic-installer.msi" -OutFile previous.msi -UseBasicParsing
+          foreach ($msi in "$PWD\previous.msi", "$PWD\sunshine\Sunshine-mic-installer.msi") {
+            $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$msi.log`"" -Wait -PassThru
+            "msiexec: $($p.ExitCode), sunshine.exe $((Get-FileHash "$env:SUN\sunshine.exe").Hash)"
+            if (-not $before) {
+              $before = (Get-FileHash "$env:SUN\sunshine.exe").Hash
+              Set-Content "$env:SUN\config\marker.txt" 'kept'
+            }
+          }
+          if ((Get-FileHash "$env:SUN\sunshine.exe").Hash -eq $before -or -not (Test-Path "$env:SUN\tools\lan-clipboard.exe")) { throw 'The update did not replace Sunshine' }
+          if (-not (Test-Path "$env:SUN\config\marker.txt")) { throw 'The update did not keep the settings folder' }
+          "installed products: $(@(Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object DisplayName -match 'Sunshine').Count)"
+          Get-Item "$env:SUN\config\*" | Format-Table Name, LastWriteTime
+          Expand-Archive moonlight\Moonlight-mic-portable.zip $env:MOON
+          $exe = Get-ChildItem $env:MOON -Recurse -Filter Moonlight.exe | Select-Object -First 1
+          "MOONDIR=$($exe.DirectoryName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $ini = Join-Path $exe.DirectoryName 'Moonlight Game Streaming Project\Moonlight.ini'
+          New-Item -ItemType Directory -Force (Split-Path $ini) | Out-Null
+          Set-Content $ini -Encoding Ascii '[General]', 'windowmode=2', 'mouseacceleration=true', 'width=1280', 'height=720'
+          Get-Item "$env:SUN\tools\lan-clipboard.exe" | Format-List Name, Length
+      - name: Pair and connect with the real helper
+        timeout-minutes: 5
+        run: |
+          $log = "$env:SUN\config\sunshine.log"
+          for ($i = 0; $i -lt 30 -and (curl.exe -sk -o NUL -w '%{http_code}' https://localhost:47990/api/config) -ne '200'; $i++) { Start-Sleep 2 }
+          Start-Process "$env:MOONDIR\Moonlight.exe" -ArgumentList "pair $env:COMPUTERNAME --pin 1234" -WorkingDirectory $env:MOONDIR
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            if ((curl.exe -sk https://localhost:47990/api/pin | Out-String) -match '"id":\s*"([0-9a-f]+)"') {
+              @{ pairing_id = $Matches[1]; pin = '1234'; name = 'test' } | ConvertTo-Json -Compress | Set-Content "$env:TEMP\pin.json" -Encoding Ascii
+              curl.exe -sk -H 'Content-Type: application/json' --data "@$env:TEMP\pin.json" https://localhost:47990/api/pin
+              break
+            }
+          }
+          Start-Sleep 5
+          Get-Process Moonlight | Stop-Process -Force
+          'a client without a paired certificate gets:'
+          curl.exe -sk -m 5 -H 'Upgrade: lan-clipboard' -H 'Connection: Upgrade' https://localhost:47984/lan-clipboard
+
+          Start-Process "$env:MOONDIR\Moonlight.exe" -ArgumentList "stream $env:COMPUTERNAME Desktop" -WorkingDirectory $env:MOONDIR
+          for ($i = 0; $i -lt 40 -and -not (Get-Process lan-clipboard -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          $helper = Get-CimInstance Win32_Process -Filter "Name='lan-clipboard.exe'"
+          Select-String 'clipboard' $log | ForEach-Object Line
+          if (@($helper).Count -ne 1) { throw 'The clipboard helper is not running' }
+          $owner = (Invoke-CimMethod $helper -MethodName GetOwner).User
+          $sun = (Invoke-CimMethod (Get-CimInstance Win32_Process -Filter "Name='sunshine.exe'" | Select-Object -First 1) -MethodName GetOwner).User
+          "helper runs as $owner, Sunshine as $sun"
+          if ($owner -ne $env:USERNAME) { throw 'The helper runs as the wrong user' }
+
+          'Killing the helper: the connection should come back'
+          Stop-Process -Id $helper.ProcessId -Force
+          Start-Sleep 8
+          $again = Get-Process lan-clipboard -ErrorAction SilentlyContinue
+          if (@($again).Count -ne 1) { throw 'The helper did not come back' }
+          Get-Process Moonlight | Stop-Process -Force
+          Start-Sleep 5
+          if (Get-Process lan-clipboard -ErrorAction SilentlyContinue) { throw 'The helper outlived the connection' }
+          Select-String 'clipboard' $log | Select-Object -Last 6 | ForEach-Object Line
+          $global:LASTEXITCODE = 0
+      - name: Test through the connection
+        timeout-minutes: 5
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Stop-Service SunshineService -Force
+          Copy-Item clipboard\fake_helper.exe "$env:SUN\tools\lan-clipboard.exe" -Force
+          Add-Content "$env:SUN\config\sunshine.conf" "`nmouse = disabled`nkeyboard = disabled"
+          Start-Service SunshineService
+          Start-Sleep 10
+          $dir = "$env:USERPROFILE\cliptest"
+          New-Item -ItemType Directory $dir | Out-Null
+          clipboard\stream_test.exe $dir | ForEach-Object {
+            $_
+            if ($_ -match '^waiting') { Start-Process "$env:MOONDIR\Moonlight.exe" -ArgumentList "stream $env:COMPUTERNAME Desktop" -WorkingDirectory $env:MOONDIR }
+            if ($_ -match '^SHOT') {
+              $s = [Windows.Forms.SystemInformation]::PrimaryMonitorSize
+              $b = New-Object Drawing.Bitmap $s.Width, $s.Height
+              [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+              $m = New-Object IO.MemoryStream
+              $b.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+              "PICTURE $([Convert]::ToBase64String($m.ToArray()))"
+            }
+          }
+          $failed = $LASTEXITCODE
+          Get-Process Moonlight -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($failed) { throw 'Some checks failed' }
+      - name: Logs
+        if: always()
+        run: |
+          Get-Content "$env:SUN\config\sunshine.log" | Select-String -NotMatch "^(\S| )*\s+: |Primary|White Point|nits" | Select-Object -Last 90 | ForEach-Object Line
+          if (-not $env:MOONDIR) { exit 0 }
+          Get-ChildItem $env:TEMP, $env:MOONDIR -Filter 'Moonlight-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 60
